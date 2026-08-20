@@ -1,0 +1,557 @@
+#!/usr/bin/env bash
+
+set -u
+
+# ============================================================
+# CR Server Tools - CR Web Manager
+# Entry point, module loader and application menus.
+# ============================================================
+
+
+# ============================================================
+# Resolve runtime paths
+# ============================================================
+
+CR_WEB_BIN_DIR="$(
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1
+    pwd
+)"
+
+CR_WEB_SOURCE_ROOT="$(
+    cd -- "$CR_WEB_BIN_DIR/.." >/dev/null 2>&1
+    pwd
+)"
+
+# Library resolution priority:
+#
+# 1. Explicit CR_WEB_LIB_DIR
+# 2. Source repository lib/cr-web
+# 3. Installed /usr/local/lib/cr-web
+
+if [[ -n "${CR_WEB_LIB_DIR:-}" ]]; then
+
+    CR_WEB_LIB_DIR="$CR_WEB_LIB_DIR"
+
+elif [[ -d "$CR_WEB_SOURCE_ROOT/lib/cr-web" ]]; then
+
+    CR_WEB_LIB_DIR="$CR_WEB_SOURCE_ROOT/lib/cr-web"
+
+else
+
+    CR_WEB_LIB_DIR="/usr/local/lib/cr-web"
+
+fi
+
+export CR_WEB_BIN_DIR
+export CR_WEB_SOURCE_ROOT
+export CR_WEB_LIB_DIR
+
+
+# ============================================================
+# Modules
+# ============================================================
+
+CR_WEB_MODULES=(
+    "common.sh"
+    "site.sh"
+    "git.sh"
+    "node.sh"
+    "deploy.sh"
+    "wizard.sh"
+    "update.sh"
+)
+
+for CR_WEB_MODULE in "${CR_WEB_MODULES[@]}"; do
+
+    CR_WEB_MODULE_PATH="$CR_WEB_LIB_DIR/$CR_WEB_MODULE"
+
+    if [[ ! -f "$CR_WEB_MODULE_PATH" ]]; then
+        echo "[FAIL] Missing CR Web module:"
+        echo "       $CR_WEB_MODULE_PATH"
+        exit 1
+    fi
+
+    # shellcheck disable=SC1090
+    source "$CR_WEB_MODULE_PATH"
+
+done
+
+unset CR_WEB_MODULE
+unset CR_WEB_MODULE_PATH
+
+
+# ============================================================
+# Help
+# ============================================================
+
+cr_web_print_help() {
+    cat <<HELP
+CR Server Tools - CR Web Manager
+
+Usage:
+  cr-web
+  cr-web --version
+  cr-web --help
+  cr-web add
+  cr-web update
+
+Commands:
+  add       Add and configure a website
+  update    Check for and install CR Server Tools updates
+
+Interactive mode:
+  Run "cr-web" without arguments.
+HELP
+}
+
+
+# ============================================================
+# Website menu
+# ============================================================
+
+cr_web_site_menu() {
+    while true; do
+
+        cr_web_clear
+        cr_web_header "$NAME"
+
+        echo
+        printf ' Domain     : %s\n' "$DOMAIN"
+        printf ' Site ID    : %s\n' "$SITE_ID"
+        printf ' Web user   : %s\n' "$WEB_USER"
+        printf ' Repository : %s\n' "$REPO_DIR"
+        printf ' Branch     : %s/%s\n' "$GIT_REMOTE" "$GIT_BRANCH"
+        echo
+
+        echo " Overview / Diagnostics"
+        cr_web_hr
+        echo "  1) Website information"
+        echo "  2) Deploy precheck"
+        echo "  3) Full deploy diagnostics"
+        echo
+
+        echo " Git"
+        cr_web_hr
+        echo "  4) Git status"
+        echo "  5) Git / repository access check"
+        echo "  6) Fetch + compare origin"
+        echo "  7) Safe pull"
+        echo
+
+        echo " Node / Frontend"
+        cr_web_hr
+        echo "  8) Node / npm / Vite check"
+        echo "  9) Install / align Node runtime"
+        echo " 10) Install dependencies"
+        echo " 11) Build frontend"
+        echo " 12) Check build output"
+        echo
+
+        echo " Repository Deploy Key"
+        cr_web_hr
+        echo " 13) Deploy key check"
+        echo " 14) Setup / verify deploy key"
+        echo
+
+        echo " Deploy"
+        cr_web_hr
+        echo " 15) Deploy latest"
+        echo
+
+        echo " Configuration"
+        cr_web_hr
+        echo " 16) Edit website config"
+        echo " 17) Remove website config"
+        echo
+        echo "  0) Back"
+        cr_web_hr
+        echo
+
+        local action
+        read -rp "Select action: " action
+
+        case "$action" in
+            1)
+                cr_web_clear
+                cr_web_site_print_info
+                cr_web_pause
+                ;;
+
+            2)
+                cr_web_clear
+                cr_web_deploy_precheck || true
+                cr_web_pause
+                ;;
+
+            3)
+                cr_web_clear
+                cr_web_deploy_diagnostics || true
+                cr_web_pause
+                ;;
+
+            4)
+                cr_web_clear
+                cr_web_header "Git Status - $NAME"
+                echo
+
+                cr_web_git_status || true
+
+                cr_web_pause
+                ;;
+
+            5)
+                cr_web_clear
+                cr_web_header "Git Access - $NAME"
+                echo
+
+                cr_web_git_full_check || true
+
+                cr_web_pause
+                ;;
+
+            6)
+                cr_web_clear
+                cr_web_header "Fetch / Compare - $NAME"
+                echo
+
+                cr_web_git_compare_origin || true
+
+                cr_web_pause
+                ;;
+
+            7)
+                cr_web_clear
+                cr_web_header "Safe Pull - $NAME"
+                echo
+
+                cr_web_git_safe_pull || true
+
+                cr_web_pause
+                ;;
+
+            8)
+                cr_web_clear
+                cr_web_header "Node / npm / Vite - $NAME"
+                echo
+
+                cr_web_node_full_check || true
+
+                cr_web_pause
+                ;;
+
+            9)
+                cr_web_clear
+                cr_web_header "Node Runtime - $NAME"
+                echo
+
+                cr_web_node_install_runtime || true
+
+                cr_web_pause
+                ;;
+
+            10)
+                cr_web_clear
+                cr_web_header "Install Dependencies - $NAME"
+                echo
+
+                cr_web_node_install_dependencies || true
+
+                cr_web_pause
+                ;;
+
+            11)
+                cr_web_clear
+                cr_web_header "Frontend Build - $NAME"
+                echo
+
+                cr_web_node_build || true
+
+                cr_web_pause
+                ;;
+
+            12)
+                cr_web_clear
+                cr_web_header "Build Output - $NAME"
+                echo
+
+                cr_web_node_check_build || true
+
+                cr_web_pause
+                ;;
+
+            13)
+                cr_web_clear
+                cr_web_header "Deploy Key - $NAME"
+                echo
+
+                cr_web_git_check_key || true
+
+                echo
+
+                cr_web_git_check_auth || true
+
+                cr_web_pause
+                ;;
+
+            14)
+                cr_web_clear
+                cr_web_header "Deploy Key Setup - $NAME"
+                echo
+
+                cr_web_wizard_setup_deploy_key || true
+
+                cr_web_pause
+                ;;
+
+            15)
+                cr_web_deploy_latest || true
+                cr_web_pause
+                ;;
+
+            16)
+                cr_web_wizard_edit_current_site || true
+                cr_web_pause
+                ;;
+
+            17)
+                cr_web_clear
+                cr_web_header "Remove Website - $NAME"
+
+                cr_web_wizard_remove_current_site || true
+
+                # If config was removed, site globals are reset.
+                if [[ -z "${SITE_ID:-}" ]]; then
+                    return 0
+                fi
+
+                cr_web_pause
+                ;;
+
+            0)
+                return 0
+                ;;
+
+            *)
+                echo
+                cr_web_warn "Invalid option."
+                sleep 1
+                ;;
+        esac
+    done
+}
+
+
+# ============================================================
+# Update menu action
+# ============================================================
+
+cr_web_update_menu_action() {
+    cr_web_clear
+    cr_web_header "CR Server Tools Update"
+
+    echo
+
+    cr_web_update_check
+    local rc=$?
+
+    case "$rc" in
+        0)
+            ;;
+
+        10)
+            echo
+
+            cr_web_update_apply || true
+            ;;
+
+        11)
+            echo
+
+            cr_web_warn \
+                "No downgrade will be performed automatically."
+            ;;
+
+        *)
+            ;;
+    esac
+
+    cr_web_pause
+}
+
+
+# ============================================================
+# Main menu
+# ============================================================
+
+cr_web_main_menu() {
+    while true; do
+
+        cr_web_clear
+        cr_web_header "$CR_WEB_APP_NAME"
+
+        echo
+        printf ' Version : %s\n' "$(cr_web_version)"
+        printf ' Config  : %s\n' "$CR_WEB_SITES_DIR"
+        echo
+
+        local site_files=()
+        local config_file
+        local index
+        local label
+        local selection
+
+        while IFS= read -r config_file; do
+            [[ -n "$config_file" ]] \
+                && site_files+=("$config_file")
+        done < <(cr_web_site_files)
+
+        echo " Websites"
+        cr_web_hr
+
+        if (( ${#site_files[@]} == 0 )); then
+            echo "  No websites configured."
+        else
+            for index in "${!site_files[@]}"; do
+
+                config_file="${site_files[$index]}"
+                label="$(cr_web_site_label "$config_file")"
+
+                printf ' %2d) %s\n' \
+                    "$((index + 1))" \
+                    "$label"
+            done
+        fi
+
+        echo
+        echo " Manager"
+        cr_web_hr
+
+        local add_option
+        local update_option
+
+        add_option=$((${#site_files[@]} + 1))
+        update_option=$((${#site_files[@]} + 2))
+
+        printf ' %2d) Add Website\n' "$add_option"
+        printf ' %2d) Update CR Server Tools\n' "$update_option"
+        echo
+        echo "  0) Exit"
+        cr_web_hr
+        echo
+
+        read -rp "Select option: " selection
+
+        if [[ "$selection" == "0" ]]; then
+            return 0
+        fi
+
+        if [[ "$selection" =~ ^[0-9]+$ ]]; then
+
+            if ((
+                selection >= 1
+                && selection <= ${#site_files[@]}
+            )); then
+
+                config_file="${site_files[$((selection - 1))]}"
+
+                if cr_web_site_load "$config_file"; then
+                    cr_web_site_menu
+                else
+                    cr_web_pause
+                fi
+
+                continue
+            fi
+
+            if (( selection == add_option )); then
+
+                cr_web_wizard_add_site || true
+                cr_web_pause
+                continue
+            fi
+
+            if (( selection == update_option )); then
+
+                cr_web_update_menu_action
+                continue
+            fi
+        fi
+
+        echo
+        cr_web_warn "Invalid option."
+        sleep 1
+    done
+}
+
+
+# ============================================================
+# Application entry
+# ============================================================
+
+cr_web_main() {
+    local command="${1:-}"
+
+    case "$command" in
+        --version|-V)
+            cr_web_version
+            return 0
+            ;;
+
+        --help|-h|help)
+            cr_web_print_help
+            return 0
+            ;;
+
+        add)
+            cr_web_require_root
+            cr_web_wizard_add_site
+            return $?
+            ;;
+
+        update)
+            cr_web_require_root
+            cr_web_update_apply
+            return $?
+            ;;
+
+        "")
+            cr_web_require_root
+            ;;
+
+        *)
+            cr_web_fail "Unknown command: $command"
+            echo
+            cr_web_print_help
+            return 1
+            ;;
+    esac
+
+    cr_web_ensure_directory \
+        "$CR_WEB_CONFIG_ROOT" \
+        700 \
+        root \
+        root \
+        || cr_web_die \
+            "Unable to create config directory: $CR_WEB_CONFIG_ROOT"
+
+    cr_web_ensure_directory \
+        "$CR_WEB_SITES_DIR" \
+        700 \
+        root \
+        root \
+        || cr_web_die \
+            "Unable to create site config directory: $CR_WEB_SITES_DIR"
+
+    cr_web_main_menu
+}
+
+
+# ============================================================
+# Start
+#
+# CR_WEB_NO_MAIN=1 is useful for source-level tests.
+# ============================================================
+
+if [[ "${CR_WEB_NO_MAIN:-0}" != "1" ]]; then
+    cr_web_main "$@"
+fi

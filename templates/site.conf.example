@@ -1,0 +1,173 @@
+# ============================================================
+# CR Web Manager - Site Configuration Example
+# ============================================================
+#
+# Copy/reference this structure for a website managed by cr-web.
+#
+# Actual server configs are stored in:
+#
+#   /etc/cr-web/sites.d/<site-id>.conf
+#
+# In normal usage, prefer:
+#
+#   cr-web add
+#
+# instead of creating config files manually.
+#
+# IMPORTANT:
+# - Do not store passwords or private SSH keys in this file.
+# - Deploy keys remain in the website user's ~/.ssh directory.
+# ============================================================
+
+
+# ============================================================
+# Configuration schema
+# ============================================================
+
+SITE_CONFIG_VERSION="1"
+
+
+# ============================================================
+# Website identity
+# ============================================================
+
+# Stable lowercase identifier used internally by CR Web Manager.
+#
+# Allowed:
+#   lowercase letters
+#   numbers
+#   .
+#   _
+#   -
+#
+# Example:
+#   ohoka-demo
+
+SITE_ID="example-site"
+
+
+# Human-readable label shown in the cr-web menu.
+
+NAME="Example Website"
+
+
+# Primary domain / hostname for this website.
+
+DOMAIN="example.com"
+
+
+# Linux user that owns and deploys this website.
+#
+# Git, npm and Vite operations run as this user,
+# not as root.
+
+WEB_USER="exampleuser"
+
+
+# ============================================================
+# Paths
+# ============================================================
+
+# CyberPanel / web-server document root.
+
+SITE_ROOT="/home/example.com/public_html"
+
+
+# Directory containing the Git repository.
+#
+# This may be the same as SITE_ROOT, or a nested project such as:
+#
+#   /home/example.com/public_html/wp-content/themes/cr-core
+
+REPO_DIR="/home/example.com/public_html"
+
+
+# ============================================================
+# Git
+# ============================================================
+
+GIT_REMOTE="origin"
+GIT_BRANCH="main"
+
+
+# Optional expected repository URL.
+#
+# When supplied, cr-web verifies that the configured Git remote
+# matches this value.
+#
+# Example:
+#   git@github.com:example/example-repo.git
+#
+# Leave blank when remote URL verification is not required.
+
+GIT_REMOTE_URL=""
+
+
+# SSH host/user used for Git repository authentication.
+
+GIT_HOST="github.com"
+GIT_SSH_USER="git"
+
+
+# ============================================================
+# Deploy key
+# ============================================================
+
+# Optional explicit private deploy-key path.
+#
+# Leave blank to let CR Web Manager use:
+#
+#   <WEB_USER_HOME>/.ssh/<SITE_ID>_deploy
+#
+# Never place private-key CONTENT in this config.
+
+DEPLOY_KEY=""
+
+
+# ============================================================
+# Node.js / npm
+# ============================================================
+
+# Required major versions.
+#
+# cr-web validates these before deployment.
+
+NODE_MAJOR="22"
+NPM_MAJOR="10"
+
+
+# ============================================================
+# Frontend dependency / build workflow
+# ============================================================
+
+# CR Server Tools v1 supports npm projects.
+
+PACKAGE_MANAGER="npm"
+
+
+# Reproducible dependency installation command.
+#
+# Recommended when package-lock.json is committed:
+
+INSTALL_COMMAND="npm ci"
+
+
+# Frontend production build command.
+
+BUILD_COMMAND="npm run build"
+
+
+# Build output directory relative to REPO_DIR.
+
+BUILD_DIR="assets/dist"
+
+
+# Optional file used to verify a successful build.
+#
+# Example for Vite:
+#
+#   assets/dist/.vite/manifest.json
+#
+# Leave blank when no marker is required.
+
+BUILD_MARKER="assets/dist/.vite/manifest.json"
