@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Current version: **1.0.1**
+Current version: **1.0.2**
 
 The primary command is:
 
@@ -800,7 +800,7 @@ The canonical project version is stored in:
 
 Current version:
 
-    1.0.1
+    1.0.2
 
 Version changes should follow semantic versioning where practical:
 
@@ -872,7 +872,7 @@ CR Server Tools follows these safety principles:
 
 ## Project Status
 
-Version `1.0.1` contains the initial CR Web Manager architecture with installer integrity fixes.
+Version `1.0.2` contains the initial CR Web Manager architecture with installer and updater integrity fixes.
 
 Before the first production release, the complete source should undergo:
 

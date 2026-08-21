@@ -21,6 +21,8 @@ CR_SERVER_TOOLS_LEGACY_BASE_URL="${CR_SERVER_TOOLS_BASE_URL:-}"
 CR_SERVER_TOOLS_SOURCE_COMMIT=""
 CR_SERVER_TOOLS_PINNED_BASE_URL=""
 
+CR_WEB_BACKUP_ROOT="${CR_WEB_BACKUP_ROOT:-/var/backups/cr-server-tools}"
+
 
 # ============================================================
 # Immutable update-source resolution
@@ -194,6 +196,10 @@ cr_web_update_check() {
 
     if ! cr_web_command_exists curl; then
         cr_web_fail "curl is required for update checks."
+        return 1
+    fi
+
+    if ! cr_web_update_resolve_source; then
         return 1
     fi
 
@@ -589,6 +595,10 @@ cr_web_update_apply() {
     local temp_root
     local backup_root
 
+    if ! cr_web_update_resolve_source; then
+        return 1
+    fi
+
     current="$(cr_web_version)"
 
     remote="$(cr_web_update_remote_version || true)"
@@ -639,7 +649,25 @@ cr_web_update_apply() {
         return 1
     }
 
-    backup_root="/var/backups/cr-server-tools/$(date '+%Y%m%d-%H%M%S')"
+    if ! cr_web_ensure_directory \
+        "$CR_WEB_BACKUP_ROOT" \
+        700 \
+        root \
+        root
+    then
+        rm -rf -- "$temp_root"
+        cr_web_fail "Unable to prepare update backup directory."
+        return 1
+    fi
+
+    backup_root="$(
+        mktemp -d \
+            "${CR_WEB_BACKUP_ROOT%/}/$(date '+%Y%m%d-%H%M%S')-XXXXXX"
+    )" || {
+        rm -rf -- "$temp_root"
+        cr_web_fail "Unable to create unique update backup."
+        return 1
+    }
 
     echo
     cr_web_info "Downloading CR Server Tools $remote..."
@@ -651,7 +679,9 @@ cr_web_update_apply() {
 
     echo
 
-    if ! cr_web_update_validate_tree         "$temp_root"         "$remote"
+    if ! cr_web_update_validate_tree \
+        "$temp_root" \
+        "$remote"
     then
         rm -rf "$temp_root"
         cr_web_fail "Update validation failed. Existing installation untouched."
