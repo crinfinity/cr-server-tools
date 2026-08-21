@@ -848,7 +848,7 @@ main() {
     echo "  cr-web add"
     echo
 
-    warn "Existing /etc/cr-web site configs were preserved."
+    warn "Existing $CONFIG_ROOT site configs were preserved."
     warn "Website files and deploy keys were not modified."
 }
 
