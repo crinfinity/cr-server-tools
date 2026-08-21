@@ -239,6 +239,58 @@ resolve_remote_source() {
 }
 
 
+run_pinned_remote_installer() {
+    local bootstrap_root
+    local bootstrap_file
+    local child_rc=0
+
+    if [[ -z "$SOURCE_COMMIT" || -z "$BASE_URL" ]]; then
+        fail "Remote source must be pinned before bootstrap re-exec."
+        return 1
+    fi
+
+    bootstrap_root="$(mktemp -d)" || {
+        fail "Unable to create pinned-bootstrap temporary directory."
+        return 1
+    }
+
+    bootstrap_file="$bootstrap_root/install.sh"
+
+    info "Downloading installer from pinned commit:"
+    info "$SOURCE_COMMIT"
+
+    if ! curl \
+        -fsSL \
+        "$BASE_URL/install.sh" \
+        -o "$bootstrap_file"
+    then
+        rm -rf -- "$bootstrap_root"
+        fail "Unable to download pinned installer."
+        return 1
+    fi
+
+    if ! bash -n "$bootstrap_file"; then
+        rm -rf -- "$bootstrap_root"
+        fail "Pinned installer failed Bash syntax validation."
+        return 1
+    fi
+
+    pass "Pinned installer bootstrap validated"
+
+    CR_SERVER_TOOLS_REPO="$REPO" \
+    CR_SERVER_TOOLS_CHANNEL="$SOURCE_COMMIT" \
+    CR_SERVER_TOOLS_RAW_ORIGIN="$RAW_ORIGIN" \
+    CR_SERVER_TOOLS_GIT_ORIGIN="$GIT_ORIGIN" \
+    CR_SERVER_TOOLS_BOOTSTRAP_COMMIT="$SOURCE_COMMIT" \
+        bash "$bootstrap_file" "$@" \
+        || child_rc=$?
+
+    rm -rf -- "$bootstrap_root"
+
+    return "$child_rc"
+}
+
+
 release_files() {
     cat <<'FILES'
 VERSION
@@ -774,6 +826,7 @@ main() {
 
     local source_root=""
     local temp_root=""
+    local bootstrap_commit="${CR_SERVER_TOOLS_BOOTSTRAP_COMMIT:-}"
 
     source_root="$(resolve_local_source || true)"
 
@@ -787,13 +840,34 @@ main() {
             die "Unable to pin remote installation source."
         fi
 
+        if [[ -n "$bootstrap_commit" ]]; then
+            if [[ "$bootstrap_commit" != "$SOURCE_COMMIT" ]]; then
+                fail "Pinned bootstrap commit does not match resolved source."
+                info "Bootstrap: $bootstrap_commit"
+                info "Resolved : $SOURCE_COMMIT"
+                die "Refusing inconsistent remote bootstrap."
+            fi
+
+            pass "Installer bootstrap verified at pinned commit:"
+            info "$SOURCE_COMMIT"
+        else
+            echo
+            info "Re-executing installer from immutable source..."
+
+            if ! run_pinned_remote_installer "$@"; then
+                die "Pinned remote installer failed."
+            fi
+
+            return 0
+        fi
+
         temp_root="$(mktemp -d)" || \
             die "Unable to create temporary directory."
 
         source_root="$temp_root"
 
         if ! download_release "$source_root"; then
-            rm -rf "$temp_root"
+            rm -rf -- "$temp_root"
             die "Unable to download CR Server Tools."
         fi
     fi
