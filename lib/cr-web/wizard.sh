@@ -455,6 +455,10 @@ cr_web_wizard_add_site() {
         "Git SSH user" \
         "git"
 
+    cr_web_wizard_prompt_optional \
+        DEPLOY_KEY \
+        "Deploy key path (blank = automatic)"
+
     echo
     echo "Node / Frontend"
     cr_web_hr
@@ -492,8 +496,6 @@ cr_web_wizard_add_site() {
     cr_web_wizard_prompt_optional \
         BUILD_MARKER \
         "Build marker file (optional)"
-
-    DEPLOY_KEY=""
 
     echo
     echo "=== CONFIGURATION ==="
