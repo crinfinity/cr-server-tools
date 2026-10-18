@@ -1,0 +1,25 @@
+# CR Server Tools changelog
+
+## 1.1.2 — 2026-10-18
+
+- Fix WordPress parent-walking CLI bootstrap under private symlink releases using a site-scoped wp-load.php alias in the releases parent; retain actual WordPress files/configuration.
+- Bootstrap provisioned on publish and scheduled-job installation, with an explicit repair action for already published websites.
+- Scheduled jobs shows the latest tick result/exit status as well as timer active state. An active schedule no longer implies a successful worker run.
+
+
+## 1.1.1 — 2026-10-18
+
+- Framed website/manager/workflow/operations groups, spaced choices, width wrapping and compact descriptions for short terminals. Scheduled jobs and project status use separate subscreens; numeric job actions retain i/l aliases. Scheduler/application behavior is unchanged.
+
+## 1.1.0 — 2026-10-18
+
+- Interactive website dashboard, terminal colors, responsive header, grouped actions and guided Add Website sections. Redirected output and NO_COLOR remain plain text.
+- Opt-in WordPress theme + Composer + Vite workflow: root-owned project settings and operation receipts, per-site lock, clean Git source, private builds and exact source/runtime/build identity.
+- Verified WP-CLI 2.12.0 installation, explicit PHP CLI, locked Composer/npm dependencies, high-severity npm audit gate, PHP syntax and Vite asset checks.
+- Prepared runtime artifact hashes, release reuse, atomic theme symlink, private .env, origin HTTP 403 rule probe, first setup of language/timezone/permalinks, HTTPS health and code rollback.
+- Explicit ServiceControl systemd timer for configured websites; approximately 60-second due-check, not a 60-second Central heartbeat.
+- Optional link to cr-realtime for named PHP worker reload after code deployment.
+- Existing schema-1 website profiles and the previous Git/npm workflow remain available under Advanced tools. Existing live sites are not automatically adopted.
+- First adapter scope is WordPress themes with Composer and Vite. Other stacks and CyberPanel website creation are future adapters.
+
+Tool/source checks do not constitute acceptance on Oracle, real WordPress/MySQL, Realtime/Push, Merchant App or a physical printer.

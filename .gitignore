@@ -9,3 +9,7 @@ Thumbs.db
 # Temporary files
 *.swp
 *.tmp
+
+# Local Python validation caches
+__pycache__/
+*.pyc

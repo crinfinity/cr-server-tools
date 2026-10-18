@@ -260,6 +260,10 @@ lib/cr-web/node.sh
 lib/cr-web/deploy.sh
 lib/cr-web/wizard.sh
 lib/cr-web/update.sh
+lib/cr-web/ui.sh
+lib/cr-web/jobs.sh
+lib/cr-web/project.sh
+lib/cr-web/project.py
 templates/site.conf.example
 FILES
 }
@@ -354,6 +358,9 @@ cr_web_update_validate_tree() {
         "lib/cr-web/deploy.sh"
         "lib/cr-web/wizard.sh"
         "lib/cr-web/update.sh"
+        "lib/cr-web/ui.sh"
+        "lib/cr-web/jobs.sh"
+        "lib/cr-web/project.sh"
     )
 
     for script in "${scripts[@]}"; do
@@ -546,6 +553,9 @@ cr_web_update_install_tree() {
         node.sh \
         deploy.sh \
         wizard.sh \
+        project.sh \
+        jobs.sh \
+        ui.sh \
         update.sh
     do
         install \
@@ -556,6 +566,8 @@ cr_web_update_install_tree() {
             "$CR_WEB_LIB_DIR/$module" \
             || return 1
     done
+
+    install -m 644 -o root -g root "$source_root/lib/cr-web/project.py" "$CR_WEB_LIB_DIR/project.py" || return 1
 
     install \
         -m 644 \

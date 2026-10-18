@@ -31,10 +31,10 @@ cr_web_wizard_prompt_required() {
 
     while true; do
         if [[ -n "$default_value" ]]; then
-            read -rp "$label [$default_value]: " value
+            read -rp "$label [$default_value]: " value || return 1
             value="${value:-$default_value}"
         else
-            read -rp "$label: " value
+            read -rp "$label: " value || return 1
         fi
 
         value="$(cr_web_trim_cr "$value")"
@@ -56,10 +56,10 @@ cr_web_wizard_prompt_optional() {
     local value=""
 
     if [[ -n "$default_value" ]]; then
-        read -rp "$label [$default_value]: " value
+        read -rp "$label [$default_value]: " value || return 1
         value="${value:-$default_value}"
     else
-        read -rp "$label: " value
+        read -rp "$label: " value || return 1
     fi
 
     value="$(cr_web_trim_cr "$value")"
@@ -390,7 +390,8 @@ cr_web_wizard_add_site() {
 
     cr_web_site_reset
     cr_web_clear
-    cr_web_header "Add Website"
+    cr_web_header "ADD WEBSITE / GUIDED SETUP"
+    cr_ui_section "1 / 4  Identity and paths"
 
     echo
     cr_web_wizard_prompt_required \
@@ -428,6 +429,7 @@ cr_web_wizard_add_site() {
     echo "Git"
     cr_web_hr
 
+    cr_ui_section "2 / 4  Git repository"
     cr_web_wizard_prompt_required \
         GIT_REMOTE \
         "Git remote" \
@@ -463,6 +465,7 @@ cr_web_wizard_add_site() {
     echo "Node / Frontend"
     cr_web_hr
 
+    cr_ui_section "3 / 4  Build recipe"
     cr_web_wizard_prompt_required \
         NODE_MAJOR \
         "Node.js major" \
@@ -501,6 +504,7 @@ cr_web_wizard_add_site() {
     echo "=== CONFIGURATION ==="
     echo
 
+    cr_ui_section "4 / 4  Review and save"
     cr_web_site_print_info
 
     echo

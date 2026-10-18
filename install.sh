@@ -302,6 +302,10 @@ lib/cr-web/node.sh
 lib/cr-web/deploy.sh
 lib/cr-web/wizard.sh
 lib/cr-web/update.sh
+lib/cr-web/ui.sh
+lib/cr-web/jobs.sh
+lib/cr-web/project.sh
+lib/cr-web/project.py
 templates/site.conf.example
 FILES
 }
@@ -427,6 +431,9 @@ validate_source() {
         "lib/cr-web/deploy.sh"
         "lib/cr-web/wizard.sh"
         "lib/cr-web/update.sh"
+        "lib/cr-web/ui.sh"
+        "lib/cr-web/jobs.sh"
+        "lib/cr-web/project.sh"
     )
 
     local script
@@ -710,6 +717,9 @@ install_release() {
         node.sh \
         deploy.sh \
         wizard.sh \
+        project.sh \
+        jobs.sh \
+        ui.sh \
         update.sh
     do
         install \
@@ -720,6 +730,8 @@ install_release() {
             "$INSTALL_LIB/$module" \
             || return 1
     done
+
+    install -m 644 -o root -g root "$source_root/lib/cr-web/project.py" "$INSTALL_LIB/project.py" || return 1
 
     install \
         -m 644 \
@@ -769,6 +781,9 @@ validate_installation() {
         node.sh \
         deploy.sh \
         wizard.sh \
+        project.sh \
+        jobs.sh \
+        ui.sh \
         update.sh
     do
         if [[ ! -f "$INSTALL_LIB/$module" ]]; then

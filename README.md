@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Current version: **1.0.3**
+Current version: **1.1.2**
 
 The primary command is:
 
@@ -872,9 +872,9 @@ CR Server Tools follows these safety principles:
 
 ## Project Status
 
-Version `1.0.3` adds existing deploy-key selection to the Add Website wizard while retaining the installer and updater integrity fixes from 1.0.2.
+Version `1.1.2` includes guided WordPress/Composer/Vite releases, a framed website dashboard, per-site ServiceControl schedules, and bootstrap support for application CLIs inside private symlink releases. Existing deploy-key selection and the legacy commands remain available.
 
-Before the first production release, the complete source should undergo:
+Deployment to each new website still requires:
 
 - static Bash syntax audit;
 - cross-module logic audit;
@@ -888,3 +888,8 @@ Before the first production release, the complete source should undergo:
 ## License
 
 Private/internal CR Infinity infrastructure tooling unless otherwise specified.
+
+## 1.1 project workflow
+
+See [docs-workflow-1.1.md](docs-workflow-1.1.md) and [CHANGELOG.md](CHANGELOG.md).
+The original commands above remain available. `cr-web` now opens the website dashboard; select **Advanced tools** for the previous operations. The new WordPress release workflow is explicitly configured per site.

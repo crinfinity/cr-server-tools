@@ -59,6 +59,9 @@ CR_WEB_MODULES=(
     "deploy.sh"
     "wizard.sh"
     "update.sh"
+    "project.sh"
+    "jobs.sh"
+    "ui.sh"
 )
 
 for CR_WEB_MODULE in "${CR_WEB_MODULES[@]}"; do
@@ -94,6 +97,7 @@ Usage:
   cr-web --help
   cr-web add
   cr-web update
+  cr-web project <configure|deploy|prepare|publish|status|health|resume|rollback> <site-id>
 
 Commands:
   add       Add and configure a website
@@ -109,7 +113,7 @@ HELP
 # Website menu
 # ============================================================
 
-cr_web_site_menu() {
+cr_web_site_advanced_menu() {
     while true; do
 
         cr_web_clear
@@ -502,6 +506,12 @@ cr_web_main() {
             return 0
             ;;
 
+        project)
+            shift
+            cr_web_project_command "$@"
+            return $?
+            ;;
+
         add)
             cr_web_require_root
             cr_web_wizard_add_site
@@ -551,6 +561,8 @@ cr_web_main() {
 #
 # CR_WEB_NO_MAIN=1 is useful for source-level tests.
 # ============================================================
+
+source "$CR_WEB_LIB_DIR/ui.sh"
 
 if [[ "${CR_WEB_NO_MAIN:-0}" != "1" ]]; then
     cr_web_main "$@"
