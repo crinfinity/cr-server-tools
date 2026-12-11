@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Current version: **1.1.2**
+Current candidate: **1.2.0** (feature branch; stable 1.1.2 until accepted)
 
 The primary command is:
 
@@ -755,6 +755,8 @@ Version and shared files:
 
 ## Self Update
 
+**1.1.x → 1.2.0:** the old updater cannot fetch the new modules. Use the reviewed pinned full checkout installer after qualification; see [1.2 workflow](docs-workflow-1.2.md). Subsequent 1.2 updates include the new manifest.
+
 Run:
 
     sudo cr-web update
@@ -798,9 +800,9 @@ The canonical project version is stored in:
 
     VERSION
 
-Current version:
+Current candidate version:
 
-    1.0.3
+    1.2.0
 
 Version changes should follow semantic versioning where practical:
 
@@ -893,3 +895,7 @@ Private/internal CR Infinity infrastructure tooling unless otherwise specified.
 
 See [docs-workflow-1.1.md](docs-workflow-1.1.md) and [CHANGELOG.md](CHANGELOG.md).
 The original commands above remain available. `cr-web` now opens the website dashboard; select **Advanced tools** for the previous operations. The new WordPress release workflow is explicitly configured per site.
+
+## 1.2 Node service workflow (candidate)
+
+See [docs-workflow-1.2.md](docs-workflow-1.2.md) for isolated Node versions, dedicated users, private release receipts, guarded publish/rollback, systemd health and manual HTTPS proxy qualification. Existing WordPress workflows are unchanged. The `cr-web service` commands and Application Services menu are opt-in; no Oracle or website modifications are performed by developing this branch.

@@ -96,6 +96,9 @@ Usage:
   cr-web --version
   cr-web --help
   cr-web add
+  cr-web service <action> [service-id] [value]
+  cr-web service runtime-list
+  cr-web service runtime-install <version> <sha256>
   cr-web update
   cr-web project <configure|deploy|prepare|publish|status|health|resume|rollback> <site-id>
 
@@ -504,6 +507,15 @@ cr_web_main() {
         --help|-h|help)
             cr_web_print_help
             return 0
+            ;;
+
+        service)
+            cr_web_require_root
+            [[ "$CR_WEB_CONFIG_ROOT" == /etc/cr-web ]] || { cr_web_fail 'Node service actions require the production config root.'; return 1; }
+            shift
+            [[ -f "$CR_WEB_LIB_DIR/service.py" && -f "$CR_WEB_LIB_DIR/service_policy.py" ]] || { cr_web_fail 'Node adapter missing; use pinned v1.2 installer.'; return 1; }
+            python3 -B "$CR_WEB_LIB_DIR/service.py" "$@"
+            return $?
             ;;
 
         project)

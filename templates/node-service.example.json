@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "node-service",
+  "domain": "app.example.com",
+  "build_user": "example-build",
+  "service_user": "example-run",
+  "repository": "git@github.com:example/app.git",
+  "branch": "main",
+  "node_version": "v24.24.0",
+  "packages": [
+    ".",
+    "console"
+  ],
+  "build_script": "qualify",
+  "entry": "dist/main.js",
+  "args": [
+    "--service"
+  ],
+  "port": 3792,
+  "health_path": "/healthz",
+  "https_health": true,
+  "credentials": [
+    "api-token"
+  ]
+}

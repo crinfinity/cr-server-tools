@@ -264,7 +264,10 @@ lib/cr-web/ui.sh
 lib/cr-web/jobs.sh
 lib/cr-web/project.sh
 lib/cr-web/project.py
+lib/cr-web/service.py
+lib/cr-web/service_policy.py
 templates/site.conf.example
+templates/node-service.example.json
 FILES
 }
 
@@ -348,6 +351,9 @@ cr_web_update_validate_tree() {
             return 1
         fi
     done < <(cr_web_update_release_files)
+
+    python3 -B -c 'import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text()) for p in sys.argv[1:]]' \
+        "$source_root/lib/cr-web/service.py" "$source_root/lib/cr-web/service_policy.py" || return 1
 
     local scripts=(
         "bin/cr-web"
@@ -568,6 +574,10 @@ cr_web_update_install_tree() {
     done
 
     install -m 644 -o root -g root "$source_root/lib/cr-web/project.py" "$CR_WEB_LIB_DIR/project.py" || return 1
+    for module in service.py service_policy.py; do
+        install -m 644 -o root -g root "$source_root/lib/cr-web/$module" "$CR_WEB_LIB_DIR/$module" || return 1
+    done
+    install -m 644 -o root -g root "$source_root/templates/node-service.example.json" "$CR_WEB_SHARE_DIR/templates/node-service.example.json" || return 1
 
     install \
         -m 644 \
@@ -732,7 +742,7 @@ cr_web_update_apply() {
 
     echo
 
-    if ! bash -n "$CR_WEB_BIN_PATH"; then
+    if ! bash -n "$CR_WEB_BIN_PATH" || ! python3 -B "$CR_WEB_LIB_DIR/service.py" --help >/dev/null; then
         cr_web_fail "Installed cr-web failed syntax validation."
 
         if cr_web_update_restore_backup "$backup_root"; then

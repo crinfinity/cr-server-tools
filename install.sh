@@ -139,6 +139,7 @@ install_base_dependencies() {
         ssh-keygen \
         sudo \
         realpath \
+        python3 \
         getent
     do
         if ! command -v "$command_name" >/dev/null 2>&1; then
@@ -169,6 +170,7 @@ install_base_dependencies() {
         sudo \
         gnupg \
         coreutils \
+        python3 \
         || return 1
 
     pass "Base server tools installed"
@@ -306,7 +308,10 @@ lib/cr-web/ui.sh
 lib/cr-web/jobs.sh
 lib/cr-web/project.sh
 lib/cr-web/project.py
+lib/cr-web/service.py
+lib/cr-web/service_policy.py
 templates/site.conf.example
+templates/node-service.example.json
 FILES
 }
 
@@ -421,6 +426,9 @@ validate_source() {
         fi
 
     done < <(release_files)
+
+    python3 -B -c 'import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text()) for p in sys.argv[1:]]' \
+        "$source_root/lib/cr-web/service.py" "$source_root/lib/cr-web/service_policy.py" || return 1
 
     local scripts=(
         "bin/cr-web"
@@ -732,6 +740,10 @@ install_release() {
     done
 
     install -m 644 -o root -g root "$source_root/lib/cr-web/project.py" "$INSTALL_LIB/project.py" || return 1
+    for module in service.py service_policy.py; do
+        install -m 644 -o root -g root "$source_root/lib/cr-web/$module" "$INSTALL_LIB/$module" || return 1
+    done
+    install -m 644 -o root -g root "$source_root/templates/node-service.example.json" "$INSTALL_SHARE/templates/node-service.example.json" || return 1
 
     install \
         -m 644 \
@@ -796,6 +808,9 @@ validate_installation() {
             return 1
         fi
     done
+
+    [[ -f "$INSTALL_LIB/service.py" && -f "$INSTALL_LIB/service_policy.py" ]] || return 1
+    python3 -B "$INSTALL_LIB/service.py" --help >/dev/null || return 1
 
     local installed_version
 
@@ -911,6 +926,7 @@ main() {
         [[ -n "$temp_root" ]] \
             && rm -rf "$temp_root"
 
+        rollback_failed_installation || true
         die "Installation failed."
     fi
 
@@ -919,8 +935,10 @@ main() {
 
     echo
 
-    validate_installation || \
+    if ! validate_installation; then
+        rollback_failed_installation || true
         die "Post-install validation failed."
+    fi
 
     echo
     hr
