@@ -1,0 +1,20 @@
+name: Linux qualification
+on:
+  push:
+    branches:
+      - feature/v1.2.1-node-wizard
+  pull_request:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Offline regression and installer fixtures
+        run: sudo bash tests/qualify.sh

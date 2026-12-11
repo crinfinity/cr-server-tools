@@ -95,3 +95,174 @@ def archive_member(name, prefix):
     if p.is_absolute() or not p.parts or p.parts[0] != prefix or ".." in p.parts:
         raise Stop("Unsafe runtime archive path")
     return p
+
+
+# Wizard values are data, never shell code or unrestricted systemd environment.
+def domain_name(value):
+    return (isinstance(value, str) and 1 < len(value) <= 253 and "." in value
+            and all(match(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                    for label in value.split(".")))
+
+
+def environment_line(key, value):
+    blocked = ("LD_", "DYLD_", "PYTHON", "GIT_", "SYSTEMD_", "LISTEN_", "NPM_CONFIG_", "NODE_")
+    if (not match(r"[A-Z][A-Z0-9_]{0,79}", key) or key.startswith(blocked)
+            or key in {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "ENV", "BASH_ENV",
+                       "STATE_DIRECTORY", "CREDENTIALS_DIRECTORY", "TMPDIR", "XDG_RUNTIME_DIR"}
+            or not match(r"[A-Za-z0-9_./:@,+%=-]{0,1024}", value)
+            or key.endswith(("_TOKEN", "_SECRET", "_PASSWORD", "_KEY"))):
+        raise Stop("Unsafe or secret environment value; use credential files")
+    return key + "=" + value
+
+
+def vhost_block(text, domain):
+    if not domain_name(domain):
+        raise Stop("Invalid website domain")
+    pattern = (r"(?im)^[ \t]*virtualhost[ \t]+" + re.escape(domain)
+               + r"[ \t]*\{[ \t]*\r?\n([^{}]*?)^[ \t]*\}[ \t]*$")
+    blocks = list(re.finditer(pattern, text))
+    if len(blocks) != 1:
+        raise Stop("Unsupported or ambiguous virtual host mapping")
+    return blocks[0]
+
+
+def vhost_mapping(text, domain):
+    block = vhost_block(text, domain)
+    paths = re.findall(r"(?im)^[ \t]*configFile[ \t]+(\S+)[ \t]*$", block.group(1))
+    expected = "/usr/local/lsws/conf/vhosts/" + domain + "/vhost.conf"
+    if len(paths) != 1:
+        raise Stop("Virtual host config path missing")
+    path = paths[0].replace("$SERVER_ROOT", "/usr/local/lsws").replace("$VH_NAME", domain)
+    if path.startswith("conf/"):
+        path = "/usr/local/lsws/" + path
+    if path != expected:
+        raise Stop("Only standard CyberPanel vhost.conf is supported")
+    return expected
+
+
+def vhost_throttle(text, domain):
+    """OLS reads these fields from the selected virtualHost, not global defaults."""
+    vhost_mapping(text, domain)
+    block = vhost_block(text, domain)
+    body = block.group(1)
+    for key, limit in (("staticReqPerSec", 20), ("dynReqPerSec", 10)):
+        pattern = r"(?im)^[ \t]*" + key + r"[ \t]+([0-9]+)[ \t]*$"
+        values = list(re.finditer(pattern, body))
+        if len(values) > 1 or (not values and re.search(r"(?im)^[ \t]*" + key + r"\b", body)):
+            raise Stop("Ambiguous existing per-site throttle")
+        if values:
+            current = int(values[0].group(1))
+            if current > limit:
+                raise Stop("Existing site throttle needs operator review")
+            if current == 0:
+                body = re.sub(pattern, "  " + key + " " + str(limit), body)
+        else:
+            body += "  " + key + " " + str(limit) + "\n"
+    return text[:block.start(1)] + body + text[block.end(1):]
+
+
+def top_blocks(value):
+    """Simple OLS blocks with nested contexts and heredocs."""
+    result = []
+    stack = []
+    heredoc = None
+    offset = 0
+    for line in value.splitlines(keepends=True):
+        stripped = line.strip()
+        if heredoc:
+            if stripped == heredoc:
+                heredoc = None
+        elif stripped and not stripped.startswith("#"):
+            marker = re.search(r"<<<([A-Za-z0-9_]+)$", stripped)
+            if marker:
+                heredoc = marker.group(1)
+            elif stripped.endswith("{"):
+                stack.append((stripped[:-1].strip(), offset, offset + len(line)))
+            elif stripped == "}":
+                if not stack:
+                    raise Stop("Unbalanced virtual host configuration")
+                name, begin, body = stack.pop()
+                if not stack:
+                    result.append((name, begin, offset + len(line), value[body:offset]))
+            elif stripped.endswith("}"):
+                raise Stop("Unsupported inline virtual host block")
+        offset += len(line)
+    if stack or heredoc:
+        raise Stop("Unbalanced virtual host configuration")
+    return result
+
+
+def proxy_config(original, domain, port, header, secret):
+    """Conservative patch for a new dedicated CyberPanel website only."""
+    if (not domain_name(domain) or type(port) is not int or not 1024 <= port <= 65535
+            or not match(r"X-[A-Za-z0-9-]{1,50}", header)
+            or header.lower() in {"x-forwarded-proto", "x-forwarded-for", "x-cr-console"}
+            or not match(DIGEST, secret)):
+        raise Stop("Invalid proxy configuration")
+    if ("CR-WEB NODE PROXY" in original or "\x00" in original or len(original) > 65536
+            or re.search(r"(?im)^\s*(include|extraHeaders|perClientConnLimit)\b", original)
+            or re.search(r"(?im)^\s*(type\s+proxy|extprocessor\s+crweb_node)\b", original)):
+        raise Stop("Existing custom proxy/header/include configuration; no automatic overwrite")
+    blocks = top_blocks(original)
+    remove = []
+    seen = set()
+    acme = False
+    for name, begin, end, content in blocks:
+        key = " ".join(name.lower().split())
+        if key.startswith("context "):
+            if key.split(" ", 1)[1].rstrip("/") != "/.well-known/acme-challenge" or acme:
+                raise Stop("Existing non-ACME or duplicate context; no automatic overwrite")
+            acme = True
+        if key in ("rewrite", "module cache"):
+            if key in seen:
+                raise Stop("Duplicate virtual host block")
+            seen.add(key)
+            if key == "rewrite":
+                for line in content.splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#") and not match(r"(?:enable|autoLoadHtaccess|logLevel)\s+\d+", line):
+                        raise Stop("Existing custom rewrite rules; no automatic overwrite")
+            remove.append((begin, end))
+    body = original
+    for begin, end in reversed(remove):
+        body = body[:begin] + body[end:]
+    if not acme:
+        raise Stop("Expected existing CyberPanel ACME context; do not replace renewal path")
+    return body.rstrip() + "\n\n" + f"""# BEGIN CR-WEB NODE PROXY
+rewrite {{
+  enable 1
+  autoLoadHtaccess 0
+  rules <<<CRWEB_RULES
+RewriteCond %{{HTTPS}} !=on
+RewriteCond %{{REQUEST_URI}} !^/\\.well-known/acme-challenge/
+RewriteRule ^ https://{domain}%{{REQUEST_URI}} [R=301,L]
+CRWEB_RULES
+}}
+module cache {{
+  enableCache 0
+  enablePrivateCache 0
+  checkPublicCache 0
+  checkPrivateCache 0
+}}
+extprocessor crweb_node {{
+  type proxy
+  address 127.0.0.1:{port}
+  maxConns 50
+  initTimeout 30
+  retryTimeout 0
+  respBuffer 0
+}}
+context / {{
+  type proxy
+  handler crweb_node
+  addDefaultCharset off
+  extraHeaders <<<CRWEB_HEADERS
+RequestHeader unset {header}
+RequestHeader set {header} "{secret}"
+RequestHeader unset X-Forwarded-Proto
+RequestHeader set X-Forwarded-Proto "https"
+Header set Cache-Control "no-store"
+CRWEB_HEADERS
+}}
+# END CR-WEB NODE PROXY
+"""

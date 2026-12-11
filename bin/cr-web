@@ -97,6 +97,7 @@ Usage:
   cr-web --help
   cr-web add
   cr-web service <action> [service-id] [value]
+  cr-web service wizard [service-id]
   cr-web service runtime-list
   cr-web service runtime-install <version> <sha256>
   cr-web update

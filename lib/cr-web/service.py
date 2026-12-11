@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """Opt-in Node service adapter. No WordPress state or global runtime changes."""
 import argparse
+import contextlib
+import getpass
+import grp
+import hmac
+import re
+import secrets
+import select
+import signal
 import fcntl
 import hashlib
 import json
@@ -16,9 +24,12 @@ import sys
 import tarfile
 import tempfile
 import time
+import warnings
 
 from project import Stop, atomic, load
-from service_policy import ID, SHA, DIGEST, match, settings, unit_text, runtime_package, archive_member
+from service_policy import (ID, SHA, DIGEST, VERSION, match, settings, unit_text,
+                            runtime_package, archive_member, domain_name, environment_line,
+                            vhost_mapping, vhost_throttle, proxy_config)
 
 P = pathlib.Path
 CONFIG = P("/etc/cr-web/services.d")
@@ -163,6 +174,8 @@ class Service:
             if self.cfg.exists() or self.cfg.is_symlink():
                 raise Stop("Existing service settings are immutable; no automatic adoption")
             for path in CONFIG.glob("*.json"):
+                if not match(ID, path.stem):
+                    continue
                 existing = settings(load(trusted(path, private=True)))
                 if existing["port"] == c["port"] or existing["domain"] == c["domain"] or set(
                         [existing["build_user"], existing["service_user"]]) & set([c["build_user"], c["service_user"]]):
@@ -231,6 +244,15 @@ class Service:
             raise Stop("Unsafe deploy key")
         ssh = shlex.join(["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes",
                           "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes"])
+        if (CONFIG / (".setup-" + self.site + ".json")).exists():
+            known = P(self.build.pw_dir) / ".ssh/known_hosts"
+            info = known.lstat()
+            if (known.resolve() != known or not stat.S_ISREG(info.st_mode)
+                    or info.st_uid != self.build.pw_uid or info.st_mode & 0o077
+                    or self.app(["cat", known], "/", capture=True) != GITHUB_HOST):
+                raise Stop("Wizard GitHub host key mismatch")
+            ssh += " " + shlex.join(["-o", "UserKnownHostsFile=" + str(known),
+                                    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlgorithms=ssh-ed25519"])
         env = {"GIT_SSH_COMMAND": ssh}
         # Root owns the parent; only the disposable build directory is user-writable.
         with tempfile.TemporaryDirectory(prefix=".build-", dir=self.root) as tmp:
@@ -482,6 +504,8 @@ class Service:
             except BlockingIOError as exc:
                 raise Stop("Service operation already active") from exc
             self.state = load(trusted(self.state_path, private=True)) if self.state_path.exists() else {}
+            if action in ("publish", "start", "restart", "enable"):
+                wizard_gate(self)
             if action == "prepare":
                 self.prepare(value)
             elif action == "publish":
@@ -524,17 +548,747 @@ class Service:
                 raise Stop("Unknown service action")
 
 
+
+# Interactive setup is deliberately separate from the existing release engine.
+# Keep this in the existing module so the installed 1.2.0 updater can retrieve it.
+OLS = P("/usr/local/lsws")
+BUILD_HOMES = P("/var/lib/cr-web-build")
+GITHUB_HOST = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+
+def ask(label, default=None):
+    value = input(label + (" [" + str(default) + "]" if default is not None else "") + ": ").strip()
+    return str(default) if not value and default is not None else value
+
+
+def confirm(label):
+    return ask(label + " (type yes)", "no") == "yes"
+
+
+def choose(label, options):
+    if not options:
+        raise Stop("No eligible " + label)
+    print("\n" + label)
+    for index, value in enumerate(options, 1):
+        print(f"  {index}) {value}")
+    selected = ask("Choose", "1" if len(options) == 1 else None)
+    if not selected.isdecimal() or not 1 <= int(selected) <= len(options):
+        raise Stop("Selection cancelled or invalid")
+    return options[int(selected) - 1]
+
+
+def account_name(site, role):
+    return "cr-" + site[:14] + "-" + hashlib.sha256(site.encode()).hexdigest()[:8] + "-" + role
+
+
+def ols_config(path, directory=False):
+    if path.resolve() != path:
+        raise Stop("Symlinked OpenLiteSpeed configuration")
+    info = path.lstat()
+    allowed = {0}
+    with contextlib.suppress(KeyError):
+        allowed.add(pwd.getpwnam("lsadm").pw_uid)
+    if (not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            or info.st_uid not in allowed or info.st_mode & 0o022):
+        raise Stop("Unsafe OpenLiteSpeed configuration ownership")
+    return path
+
+
+def main_config():
+    ols_config(OLS / "conf", directory=True)
+    return ols_config(OLS / "conf/httpd_config.conf")
+
+
+def admin_vhost(domain):
+    path = P(vhost_mapping(main_config().read_text(), domain))
+    ols_config(path.parent.parent, directory=True)
+    ols_config(path.parent, directory=True)
+    return ols_config(path)
+
+
+def blank_website(domain):
+    path = admin_vhost(domain)
+    root = P("/home") / domain / "public_html"
+    if root.resolve() != root or not root.is_dir():
+        raise Stop("Expected a dedicated CyberPanel document root")
+    # Do not take over an existing app or WordPress installation.
+    for child in root.iterdir():
+        if child.is_symlink() or (child.name not in {"index.html", ".well-known"} and
+                                  not (child.name == ".htaccess" and child.is_file() and child.stat().st_size == 0)):
+            raise Stop("Website is not an unused CyberPanel document root")
+    return path
+
+
+def websites():
+    root = OLS / "conf/vhosts"
+    result = []
+    if root.is_dir():
+        for item in sorted(root.iterdir()):
+            if domain_name(item.name):
+                try:
+                    blank_website(item.name)
+                    result.append(item.name)
+                except (Stop, OSError):
+                    continue
+    return result
+
+
+def runtimes():
+    if not RUNTIMES.exists():
+        return []
+    trusted(RUNTIMES, directory=True)
+    result = []
+    for path in sorted(RUNTIMES.iterdir()):
+        version = path.name.split("-linux-")[0].removeprefix("node-")
+        if not match(VERSION, version):
+            continue
+        if path.name == runtime_package(version, platform.machine()):
+            trusted(path, directory=True)
+            trusted(path / "bin", directory=True)
+            trusted(path / "bin/node")
+            result.append(version)
+    return result
+
+
+def private_text(path):
+    return trusted(path, private=True).read_text()
+
+
+def private_proxy_copies(path, key):
+    trusted(path, private=True)
+    for copy in path.parent.glob("vhost.conf*"):
+        if copy == path:
+            continue
+        ols_config(copy)
+        if copy.stat().st_size > 4_000_000:
+            raise Stop("Unexpected virtual host config copy")
+        if key.encode() in copy.read_bytes():
+            trusted(copy, private=True)
+
+
+def wizard_gate(service):
+    """Only wizard-created services have the new setup gate; legacy CLI remains compatible."""
+    draft_path = CONFIG / (".setup-" + service.site + ".json")
+    if not draft_path.exists() and not draft_path.is_symlink():
+        return
+    draft = load(trusted(draft_path, private=True))
+    if draft.get("profile") != service.c:
+        raise Stop("Wizard profile mismatch")
+    for account in (service.build, service.service):
+        if (draft["accounts"].get(account.pw_name) != [account.pw_uid, account.pw_gid]
+                or os.getgrouplist(account.pw_name, account.pw_gid) != [account.pw_gid]):
+            raise Stop("Wizard account identity or group changed")
+    env = private_text(CONFIG / (service.site + ".env"))
+    seen = set()
+    for line in env.splitlines():
+        if not line:
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or name in seen or environment_line(name, value) != line:
+            raise Stop("Invalid managed environment")
+        seen.add(name)
+    directory(CONFIG / (service.site + ".credentials"), 0o700)
+    for name in service.c["credentials"]:
+        if not private_text(CONFIG / (service.site + ".credentials") / name).strip():
+            raise Stop("Empty service credential")
+    if service.c["https_health"]:
+        receipt = load(trusted(CONFIG / (".proxy-" + service.site + ".json"), private=True))
+        if receipt.get("phase") != "verified":
+            raise Stop("Finish HTTPS proxy qualification in Setup Wizard")
+        path = admin_vhost(service.c["domain"])
+        if str(path) != receipt.get("path") or digest(path) != receipt.get("candidate"):
+            raise Stop("Virtual host changed after proxy qualification")
+        secret = CONFIG / (service.site + ".credentials") / receipt["credential"]
+        if digest(secret) != receipt.get("credential_digest"):
+            raise Stop("Proxy credential changed after qualification")
+        main = main_config().read_text()
+        if vhost_throttle(main, service.c["domain"]) != main:
+            raise Stop("Site throttle configuration changed")
+        private_proxy_copies(path, private_text(secret).strip())
+
+
+class SetupWizard:
+    def __init__(self, site):
+        self.s = Service(site)
+        self.site = site
+        self.path = CONFIG / (".setup-" + site + ".json")
+        self.env_path = CONFIG / (site + ".env")
+        self.creds = CONFIG / (site + ".credentials")
+        self.proxy_receipt = CONFIG / (".proxy-" + site + ".json")
+        self.proxy_backup = CONFIG / (".proxy-" + site + ".original")
+        self.main_backup = CONFIG / (".proxy-" + site + ".main-original")
+        self.data = {}
+
+    def save(self):
+        atomic(self.path, json.dumps(self.data, indent=2) + "\n")
+
+    def new(self):
+        if self.s.cfg.exists() or self.s.cfg.is_symlink():
+            raise Stop("Existing CLI-managed profile; automatic adoption is not supported")
+        domains = websites()
+        used = set()
+        for path in CONFIG.glob("*.json"):
+            if match(ID, path.stem):
+                used.add(settings(load(trusted(path, private=True)))["domain"])
+        for path in CONFIG.glob(".setup-*.json"):
+            used.add(load(trusted(path, private=True))["base"]["domain"])
+        domain = choose("Unused CyberPanel website", [d for d in domains if d not in used])
+        version = choose("Installed isolated Node runtime", runtimes())
+        repo = ask("GitHub repository (owner/name or SSH URL)").removeprefix("git@github.com:").removesuffix(".git")
+        if not match(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            raise Stop("Invalid repository")
+        branch = ask("Branch", "main")
+        commit = ask("Approved full commit SHA (synced to Windows Local)")
+        if not match(SHA, commit):
+            raise Stop("Full approved commit SHA required")
+        base = settings(dict(schema=1, kind="node-service", domain=domain,
+                             build_user=account_name(self.site, "b"), service_user=account_name(self.site, "r"),
+                             repository="git@github.com:" + repo + ".git", branch=branch,
+                             node_version=version, packages=["."], build_script="build",
+                             entry="dist/main.js", args=[], port=3792, health_path="/healthz",
+                             https_health=True, credentials=[]))
+        print("\nDedicated accounts:", base["build_user"], base["service_user"])
+        print("Repository:", base["repository"], branch, commit)
+        print("Website:", domain, "| Node:", version)
+        for name in (base["build_user"], base["service_user"]):
+            self.reject_account_collision(name)
+        if (BUILD_HOMES / self.site).exists() or (BUILD_HOMES / self.site).is_symlink():
+            raise Stop("Existing build home; no automatic adoption")
+        if not confirm("Save setup draft and create dedicated accounts"):
+            raise Stop("Setup cancelled; no accounts created")
+        self.data = {"base": base, "commit": commit, "accounts": {}, "generated": []}
+        self.save()
+
+    @staticmethod
+    def reject_account_collision(name):
+        for resolver in (pwd.getpwnam, grp.getgrnam):
+            try:
+                resolver(name)
+            except KeyError:
+                continue
+            raise Stop("Existing account/group; no automatic adoption: " + name)
+
+    def ensure_accounts(self):
+        base = self.data["base"]
+        for role, name in (("b", base["build_user"]), ("r", base["service_user"])):
+            record = self.data["accounts"].get(name)
+            home = BUILD_HOMES / self.site if role == "b" else P("/nonexistent")
+            if record is None:
+                self.reject_account_collision(name)
+                if role == "b":
+                    directory(BUILD_HOMES)
+                    if home.exists() or home.is_symlink():
+                        raise Stop("Existing build home")
+                run(["useradd", "--system", "--user-group",
+                     "--create-home" if role == "b" else "--no-create-home",
+                     "--home-dir", home, "--shell", "/usr/sbin/nologin", "--", name])
+                user = pwd.getpwnam(name)
+                self.data["accounts"][name] = [user.pw_uid, user.pw_gid]
+                if role == "b":
+                    if home.resolve() != home or home.lstat().st_uid != user.pw_uid:
+                        raise Stop("Unsafe created build home")
+                    os.chmod(home, 0o700)
+                self.save()
+            else:
+                user = pwd.getpwnam(name)
+                if record != [user.pw_uid, user.pw_gid]:
+                    raise Stop("Dedicated account identity changed")
+            user = pwd.getpwnam(name)
+            if (user.pw_uid == 0 or user.pw_gid == 0 or user.pw_dir != str(home)
+                    or user.pw_shell != "/usr/sbin/nologin"
+                    or os.getgrouplist(name, user.pw_gid) != [user.pw_gid]):
+                raise Stop("Dedicated account is not isolated")
+        self.s.c = base
+        self.s.build, self.s.service = self.s.accounts(base)
+        self.s.runtime = RUNTIMES / runtime_package(base["node_version"], platform.machine())
+        self.s.check_runtime()
+
+    def git_key(self):
+        self.ensure_accounts()
+        home = P(self.s.build.pw_dir)
+        ssh_dir = home / ".ssh"
+        key = ssh_dir / (self.site + "_deploy")
+        known = ssh_dir / "known_hosts"
+        if home.resolve() != home or home.lstat().st_uid != self.s.build.pw_uid or home.stat().st_mode & 0o077:
+            raise Stop("Unsafe dedicated build home")
+        if ssh_dir.is_symlink():
+            raise Stop("Symlinked SSH directory")
+        self.s.app(["install", "-d", "-m", "700", ssh_dir], "/")
+        # Do not overwrite an existing key. All build-home writes run as build UID.
+        if not key.exists() and not key.is_symlink():
+            self.s.app(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", self.site, "-f", key], "/")
+        info = key.lstat()
+        if (key.resolve() != key or not stat.S_ISREG(info.st_mode) or
+                info.st_uid != self.s.build.pw_uid or info.st_mode & 0o077):
+            raise Stop("Unsafe deploy key")
+        if known.exists() or known.is_symlink():
+            info = known.lstat()
+            if (known.resolve() != known or not stat.S_ISREG(info.st_mode)
+                    or info.st_uid != self.s.build.pw_uid or info.st_mode & 0o077
+                    or self.s.app(["cat", known], "/", capture=True) != GITHUB_HOST):
+                raise Stop("Unexpected existing GitHub known_hosts; inspect pinned key")
+        else:
+            # tee as build user, never as root into an untrusted home.
+            result = subprocess.run(list(map(str, self.s.app_command(["tee", known]))),
+                                    input=GITHUB_HOST + "\n", text=True,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            if result.returncode:
+                raise Stop("Cannot save GitHub host key")
+            self.s.app(["chmod", "600", known], "/")
+        public = self.s.app(["ssh-keygen", "-y", "-f", key], "/", capture=True)
+        if not match(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [A-Za-z0-9_.-]+)?", public):
+            raise Stop("Unexpected deploy public key")
+        ssh = shlex.join(["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes",
+                          "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes",
+                          "-o", "UserKnownHostsFile=" + str(known),
+                          "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlgorithms=ssh-ed25519"])
+        self.git_env = {"GIT_SSH_COMMAND": ssh}
+        if self.s.cfg.exists() and self.data.get("profile"):
+            return
+        repo = self.s.c["repository"]
+        url = "https://github.com/" + repo.split(":", 1)[1].removesuffix(".git") + "/settings/keys"
+        print("\nGitHub deploy key (PUBLIC only):\n" + public)
+        print("Add as a READ-ONLY deploy key:", url)
+        if not confirm("Deploy key added; verify repository access"):
+            raise Stop("Setup saved. Resume Add Node service with the same ID")
+        remote = self.s.app(["git", "ls-remote", "--exit-code", repo,
+                             "refs/heads/" + self.s.c["branch"]], "/", self.git_env, True)
+        if remote.split() != [self.data["commit"], "refs/heads/" + self.s.c["branch"]]:
+            raise Stop("Remote branch tip differs from approved Local commit")
+        print("[PASS] GitHub access and approved commit")
+
+    def profile(self):
+        if self.s.cfg.exists() or self.s.cfg.is_symlink():
+            existing = settings(load(trusted(self.s.cfg, private=True)))
+            if self.data.get("profile") != existing:
+                raise Stop("Existing profile differs from wizard draft")
+            return existing
+        base = dict(self.data["base"])
+        if "profile" not in self.data:
+            defaults = {}
+            template = None
+            # Read only data templates from the exact approved Git commit as the build user.
+            with tempfile.TemporaryDirectory(prefix=".setup-", dir=BUILD_HOMES) as tmp:
+                staging = P(tmp)
+                os.chmod(staging, 0o711)
+                work = staging / "work"
+                work.mkdir()
+                os.chown(work, self.s.build.pw_uid, self.s.build.pw_gid)
+                source = work / "source"
+                self.s.app(["git", "clone", "--depth", "1", "--no-checkout", "--single-branch",
+                            "--branch", base["branch"], "--", base["repository"], source], work, self.git_env)
+                if self.s.app(["git", "rev-parse", "HEAD"], source, self.git_env, True) != self.data["commit"]:
+                    raise Stop("Branch changed during setup")
+                paths = self.s.app(["git", "ls-tree", "-r", "--name-only", "HEAD", "--", "deploy/cr-web"],
+                                   source, self.git_env, True).splitlines()
+                profile_path = "deploy/cr-web/node-service.example.json"
+                if profile_path in paths:
+                    value = self.s.app(["git", "show", "HEAD:" + profile_path], source, self.git_env, True)
+                    if len(value) > 32768:
+                        raise Stop("Oversized repository profile template")
+                    template = settings(json.loads(value))
+                env_paths = [p for p in paths if match(r"deploy/cr-web/[A-Za-z0-9_.-]+\.env\.example", p)]
+                if len(env_paths) == 1:
+                    value = self.s.app(["git", "show", "HEAD:" + env_paths[0]], source, self.git_env, True)
+                    if len(value) > 16384:
+                        raise Stop("Oversized environment template")
+                    for line in value.splitlines():
+                        line = line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        key, sep, default = line.partition("=")
+                        if not sep or key in defaults:
+                            raise Stop("Invalid environment template")
+                        environment_line(key, default)
+                        defaults[key] = default
+            if template:
+                for key in ("packages", "build_script", "entry", "args", "port", "health_path", "https_health", "credentials"):
+                    base[key] = template[key]
+                print("[PASS] Repository deployment template found")
+            else:
+                base.update(packages=ask("Package directories, comma separated", ".").split(","),
+                            build_script=ask("Qualification/build npm script", "build"),
+                            entry=ask("Built Node entry", "dist/main.js"),
+                            args=ask("Application flags, space separated").split(),
+                            port=int(ask("Loopback port", 3792)),
+                            health_path=ask("Health path", "/healthz"),
+                            https_health=confirm("Require HTTPS origin health"),
+                            credentials=ask("Credential names, space separated").split())
+            base = settings(base)
+            print("\nReview application profile:\n" + json.dumps(base, indent=2))
+            if not confirm("Register this profile"):
+                raise Stop("Setup saved; profile not registered")
+            self.data.update(profile=base, env_defaults=defaults)
+            self.save()
+        profile = self.data["profile"]
+        with tempfile.TemporaryDirectory(prefix=".profile-", dir=CONFIG) as tmp:
+            path = P(tmp) / "profile.json"
+            atomic(path, json.dumps(profile))
+            self.s.configure(path)
+        return profile
+
+    def editable(self, profile):
+        if self.s.current.exists() or self.s.current.is_symlink():
+            return False
+        if not self.s.unit_path.exists() and not self.s.unit_path.is_symlink():
+            return True
+        # The existing release engine may leave a stopped unit after a failed initial publish.
+        if not self.s.state_path.exists() or self.s.state_path.is_symlink():
+            return False
+        state = load(trusted(self.s.state_path, private=True))
+        if state.get("phase") != "publish_failed" or state.get("published") is not None:
+            return False
+        self.s.initialize()
+        self.s.installed_unit()
+        active = run(["systemctl", "show", self.s.unit, "-p", "ActiveState", "--value"], capture=True)
+        enabled = run(["systemctl", "show", self.s.unit, "-p", "UnitFileState", "--value"], capture=True)
+        return active in ("inactive", "failed") and enabled == "disabled" and not self.s.listeners()
+
+    def configure_inputs(self, profile):
+        if not self.editable(profile):
+            raise Stop("Initial setup inputs cannot be changed while a service is published or recovery is pending")
+        directory(self.creds, 0o700)
+        defaults = dict(self.data.get("env_defaults", {}))
+        existing_env = self.env_path.exists() or self.env_path.is_symlink()
+        if existing_env:
+            seen = set()
+            for line in private_text(self.env_path).splitlines():
+                if not line:
+                    continue
+                key, sep, value = line.partition("=")
+                if not sep or key in seen or environment_line(key, value) != line:
+                    raise Stop("Unexpected managed environment")
+                seen.add(key)
+                defaults[key] = value
+        if not existing_env or confirm("Edit existing non-secret environment"):
+            values = {}
+            print("\nNon-secret environment settings (credentials are entered separately).")
+            for key, default in defaults.items():
+                values[key] = ask(key, default)
+                environment_line(key, values[key])
+            while True:
+                key = ask("Additional non-secret variable name; Enter to finish")
+                if not key:
+                    break
+                if key in values:
+                    raise Stop("Duplicate environment variable")
+                values[key] = ask(key)
+                environment_line(key, values[key])
+            atomic(self.env_path, "\n".join(environment_line(k, v) for k, v in values.items()) + "\n")
+        else:
+            private_text(self.env_path)
+            print("[PASS] Existing private environment retained")
+        for name in profile["credentials"]:
+            path = self.creds / name
+            if path.exists() or path.is_symlink():
+                private_text(path)
+                if name == self.data.get("proxy_credential") or not confirm("Replace credential " + name):
+                    print("[PASS] Existing credential retained:", name)
+                    continue
+            mode = choose("Credential " + name, ["Enter privately", "Generate random 256-bit hex"])
+            if mode == "Generate random 256-bit hex":
+                value = secrets.token_hex(32)
+                # Record generation before writing; no secret goes into the draft.
+                if name not in self.data["generated"]:
+                    self.data["generated"].append(name)
+                    self.save()
+            else:
+                if name in self.data["generated"]:
+                    self.data["generated"].remove(name)
+                    self.save()
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    try:
+                        value = getpass.getpass("Value for " + name + " (hidden): ")
+                    except getpass.GetPassWarning as exc:
+                        raise Stop("Cannot guarantee hidden terminal input") from exc
+            if not value or len(value) > 4096 or any(ch in value for ch in "\0\r\n"):
+                raise Stop("Invalid credential value")
+            atomic(path, value + "\n")
+            print("[PASS] Private credential saved:", name)
+        print("[PASS] Configuration and credentials ready")
+
+    def show_access(self):
+        if not self.data.get("profile"):
+            raise Stop("No profile")
+        # Only generated access credentials, never a pasted token or the proxy key.
+        names = [n for n in self.data["generated"] if n != "proxy-key" and n != self.data.get("proxy_credential")]
+        name = choose("Generated credential to reveal", names)
+        if confirm("Reveal once in this private terminal (do not share output)"):
+            print(private_text(self.creds / name).strip())
+
+    def proxy_restore(self, receipt):
+        path = admin_vhost(self.data["profile"]["domain"])
+        if str(path) != receipt["path"] or digest(path) not in (receipt["original"], receipt["candidate"]):
+            raise Stop("Virtual host changed concurrently; preserve it and inspect recovery")
+        original = trusted(self.proxy_backup, private=True).read_bytes().decode()
+        main = main_config()
+        main_original = trusted(self.main_backup, private=True).read_bytes().decode()
+        if (hashlib.sha256(original.encode()).hexdigest() != receipt["original"]
+                or hashlib.sha256(main_original.encode()).hexdigest() != receipt["main_original"]
+                or digest(main) not in (receipt["main_original"], receipt["main_candidate"])):
+            raise Stop("Proxy backup mismatch or concurrent main configuration change; recovery held")
+        atomic(path, original, receipt["mode"])
+        os.chown(path, receipt["uid"], receipt["gid"])
+        atomic(main, main_original, receipt["main_mode"])
+        os.chown(main, receipt["main_uid"], receipt["main_gid"])
+        run([OLS / "bin/lshttpd", "-t"], capture=True)
+        run([OLS / "bin/lswsctrl", "restart"], capture=True)
+        atomic(self.creds / receipt["credential"], secrets.token_hex(32) + "\n")
+        receipt["phase"] = "restored"
+        atomic(self.proxy_receipt, json.dumps(receipt, indent=2) + "\n")
+        print("[PASS] Original virtual host restored; generated proxy key rotated")
+
+    def proxy(self, profile):
+        if not profile["https_health"]:
+            return
+        if not self.editable(profile):
+            raise Stop("Proxy setup is initial-only; stop and review existing deployment separately")
+        previous = load(trusted(self.proxy_receipt, private=True)) if self.proxy_receipt.exists() else None
+        if previous and previous.get("phase") == "switching":
+            if confirm("Recover interrupted virtual host change"):
+                self.proxy_restore(previous)
+            else:
+                raise Stop("Proxy recovery required")
+            previous = None
+        if previous and previous.get("phase") == "verified":
+            self.s.c = profile
+            if not confirm("Reconfigure verified proxy (restore original first)"):
+                wizard_gate(self.s)
+                print("[PASS] Existing verified proxy retained")
+                return
+            previous["phase"] = "switching"
+            atomic(self.proxy_receipt, json.dumps(previous, indent=2) + "\n")
+            self.proxy_restore(previous)
+        domain = profile["domain"]
+        path = blank_website(domain)
+        original = path.read_bytes().decode()
+        main = main_config()
+        main_original = main.read_bytes().decode()
+        main_candidate = vhost_throttle(main_original, domain)
+        if not confirm("Use this dedicated CyberPanel site for the application; existing document root will not be served"):
+            raise Stop("Proxy setup deferred")
+        choices = [n for n in self.data["generated"] if n in profile["credentials"]]
+        name = "proxy-key" if "proxy-key" in choices else choose("Generated 256-bit reverse proxy credential", choices)
+        key_path = self.creds / name
+        key = private_text(key_path).strip()
+        if any(private_text(self.creds / other).strip() == key for other in profile["credentials"] if other != name):
+            raise Stop("Proxy key must be independent of other credentials")
+        header = ask("Private proxy header name", "X-CR-Proxy-Key")
+        candidate = proxy_config(original, domain, profile["port"], header, key)
+        self.data["proxy_credential"] = name
+        self.save()
+        if run(["ss", "-H", "-ltnp", "sport = :" + str(profile["port"])], capture=True):
+            raise Stop("Application port already occupied")
+        # First verify the existing certificate and origin; no insecure fallback.
+        run(["curl", "--noproxy", "*", "--fail", "--silent", "--show-error",
+             "--max-time", "10", "--resolve", domain + ":443:127.0.0.1",
+             "--output", "/dev/null", "https://" + domain + "/"], capture=True)
+        print("Target:", path, "| upstream: 127.0.0.1:" + str(profile["port"]))
+        print("Will back up this VHost, disable its cache, redirect HTTP, apply private header and run a temporary probe.")
+        print("Only this VHost and its main-config declaration (per-site throttle 20/10) are edited.")
+        print("A graceful OpenLiteSpeed reload affects the server; other site blocks and global defaults are retained.")
+        if not confirm("Apply and qualify proxy; on failure restore VHost and rotate generated proxy credential"):
+            raise Stop("Proxy setup deferred")
+        if admin_vhost(domain) != path or path.read_bytes().decode() != original or main.read_bytes().decode() != main_original:
+            raise Stop("Virtual host changed; review again")
+        info = path.lstat()
+        main_info = main.lstat()
+        receipt = {"phase": "switching", "path": str(path), "credential": name,
+                   "main_original": hashlib.sha256(main_original.encode()).hexdigest(),
+                   "main_candidate": hashlib.sha256(main_candidate.encode()).hexdigest(),
+                   "main_mode": stat.S_IMODE(main_info.st_mode),
+                   "main_uid": main_info.st_uid, "main_gid": main_info.st_gid,
+                   "credential_digest": digest(key_path), "header": header,
+                   "original": hashlib.sha256(original.encode()).hexdigest(),
+                   "candidate": hashlib.sha256(candidate.encode()).hexdigest(),
+                   "uid": info.st_uid, "gid": info.st_gid, "mode": stat.S_IMODE(info.st_mode)}
+        atomic(self.proxy_backup, original)
+        atomic(self.main_backup, main_original)
+        atomic(self.proxy_receipt, json.dumps(receipt, indent=2) + "\n")
+        try:
+            atomic(path, candidate, 0o600)
+            if digest(main) != receipt["main_original"]:
+                raise Stop("Concurrent main configuration change")
+            if main_candidate != main_original:
+                atomic(main, main_candidate, receipt["main_mode"])
+                os.chown(main, receipt["main_uid"], receipt["main_gid"])
+            run([OLS / "bin/lshttpd", "-t"], capture=True)
+            run([OLS / "bin/lswsctrl", "restart"], capture=True)
+            self.qualify_proxy(profile, header, key)
+            if digest(path) != receipt["candidate"] or digest(main) != receipt["main_candidate"]:
+                raise Stop("Virtual host modified during qualification")
+            private_proxy_copies(path, key)
+        except (Stop, OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+            self.proxy_restore(receipt)
+            raise Stop("Proxy qualification failed; service was not published")
+        receipt["phase"] = "verified"
+        atomic(self.proxy_receipt, json.dumps(receipt, indent=2) + "\n")
+        print("[PASS] HTTPS proxy, header replacement, HTTP redirect and no-cache probe")
+        print("[PASS] Site-scoped throttle configured (effective external limits still require verification).")
+        print("[NOTE] External ingress and browser/application security acceptance remain required before boot enable.")
+
+    def qualify_proxy(self, profile, header, key):
+        domain = profile["domain"]
+        port = profile["port"]
+        nonce = secrets.token_hex(16)
+        # Do not handle external requests as root. Pass the credential via stdin, never argv/logs.
+        command = ["sudo", "-u", profile["service_user"], "--", "/usr/bin/python3", "-B",
+                   str(P(__file__).resolve()), "_probe", domain, str(port), header, nonce]
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, start_new_session=True, cwd="/")
+        try:
+            proc.stdin.write(key + "\n")
+            proc.stdin.close()
+            if not select.select([proc.stdout], [], [], 10)[0] or proc.stdout.readline().strip() != "READY":
+                raise Stop("Temporary proxy probe did not start")
+            def probe(scheme, headers):
+                number = 443 if scheme == "https" else 80
+                return run(["curl", "--noproxy", "*", "--http1.1", "--silent", "--show-error",
+                            "--max-time", "8", "--max-filesize", "65536", "--include", "--resolve", domain + ":" + str(number) + ":127.0.0.1",
+                            *sum((["-H", h] for h in headers), []), scheme + "://" + domain + "/" + nonce],
+                           capture=True)
+            spoof = [header + ": invalid", header + ": other", "X-Forwarded-Proto: http"]
+            first = None
+            for attempt in range(8):
+                try:
+                    response = probe("https", [])
+                    if response.startswith("HTTP/1.1 200"):
+                        first = response
+                        break
+                except Stop:
+                    pass
+                time.sleep(1)
+            if first is None:
+                raise Stop("HTTPS proxy unavailable")
+            bodies = []
+            for response in (first, probe("https", spoof), probe("https", [])):
+                headers, sep, body = response.partition("\n\n")
+                cache = re.findall(r"(?im)^cache-control:[ \t]*(.*)$", headers)
+                if (not sep or not headers.startswith("HTTP/1.1 200") or
+                        not cache or any(v.strip().lower() != "no-store" for v in cache) or
+                        not match(re.escape(nonce) + r":[a-f0-9]{16}", body.strip()) or key in response):
+                    raise Stop("Proxy header or no-cache probe failed")
+                bodies.append(body.strip())
+            if len(set(bodies)) != len(bodies):
+                raise Stop("Proxy returned cached responses")
+            response = probe("http", [header + ": invalid", "X-Forwarded-Proto: https"])
+            if (not re.match(r"HTTP/1\.1 (301|302|307|308)\b", response)
+                    or not re.search(r"(?im)^location:\s*https://" + re.escape(domain + "/" + nonce) + r"\s*$", response)
+                    or key in response):
+                raise Stop("Plain HTTP was not redirected before proxy")
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        if run(["ss", "-H", "-ltnp", "sport = :" + str(port)], capture=True):
+            raise Stop("Temporary probe listener has not stopped")
+
+    def execute(self):
+        if self.path.exists() or self.path.is_symlink():
+            self.data = load(trusted(self.path, private=True))
+            print("Resuming setup:", self.site)
+        else:
+            self.new()
+        self.git_key()
+        profile = self.profile()
+        self.s.c = profile
+        if not self.editable(profile):
+            print("Service already published or in recovery. Use the normal release/lifecycle menu.")
+            if confirm("Reveal a generated access credential"):
+                self.show_access()
+            return
+        self.configure_inputs(profile)
+        if profile["https_health"] and confirm("Configure and verify HTTPS reverse proxy"):
+            self.proxy(profile)
+        if confirm("Reveal a generated access credential in private terminal"):
+            self.show_access()
+        if confirm("Prepare approved Git commit (build and test only)"):
+            self.s.execute("prepare", self.data["commit"])
+        if confirm("Publish prepared release (start application, not enable boot)"):
+            self.s.execute("publish", None)
+            print("Before enabling at boot, verify application login/security and external HTTPS behavior.")
+        print("Setup saved. Use the Application Services menu for status, health and enable.")
+
+
+def probe_main(args):
+    """Disposable non-root backend, no business data, used only during proxy qualification."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    if os.geteuid() == 0 or len(args) != 4:
+        raise Stop("Probe must run as non-root")
+    domain, port, header, nonce = args
+    port = int(port)
+    key = sys.stdin.readline(256).strip()
+    if (not domain_name(domain) or not 1024 <= port <= 65535 or
+            not match(r"X-[A-Za-z0-9-]{1,50}", header) or not match(DIGEST, key)
+            or not match(r"[a-f0-9]{32}", nonce)):
+        raise Stop("Invalid probe")
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def do_GET(self):
+            values = self.headers.get_all(header) or []
+            okay = (self.path == "/" + nonce and self.headers.get_all("Host") == [domain]
+                    and self.headers.get_all("X-Forwarded-Proto") == ["https"]
+                    and len(values) == 1 and hmac.compare_digest(values[0], key))
+            body = (nonce + ":" + secrets.token_hex(8)).encode() if okay else b"rejected"
+            self.send_response(200 if okay else 403)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    class Server(HTTPServer):
+        def get_request(self):
+            sock, address = super().get_request()
+            sock.settimeout(2)
+            return sock, address
+    with Server(("127.0.0.1", port), Handler) as server:
+        server.timeout = 1
+        print("READY", flush=True)
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline:
+            server.handle_request()
+
+
+def setup_wizard(target):
+    if not sys.stdin.isatty():
+        raise Stop("Setup Wizard requires a private interactive terminal")
+    directory(CONFIG, 0o700)
+    with (CONFIG / ".wizard.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Stop("Another setup wizard is active") from exc
+        if not target:
+            drafts = [p.stem.removeprefix(".setup-") for p in sorted(CONFIG.glob(".setup-*.json"))]
+            if drafts:
+                print("Saved setup IDs:", ", ".join(drafts))
+            target = ask("Service ID (new or resume)")
+        SetupWizard(target).execute()
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "_probe":
+        probe_main(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["list", "runtime-list", "runtime-install", "configure",
-                        "prepare", "publish", "rollback", "recover", "status", "health", "start", "stop",
+                        "wizard", "prepare", "publish", "rollback", "recover", "status", "health", "start", "stop",
                         "restart", "enable", "disable", "logs"])
     parser.add_argument("target", nargs="?")
     parser.add_argument("value", nargs="?")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise Stop("Root required")
-    if args.action == "list":
+    if args.action == "wizard":
+        setup_wizard(args.target)
+    elif args.action == "list":
         if CONFIG.exists():
             trusted(CONFIG, directory=True, private=True)
             for path in sorted(CONFIG.glob("*.json")):
@@ -560,6 +1314,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except (EOFError, KeyboardInterrupt):
+        print("\n[INFO] Setup cancelled; saved state retained", file=sys.stderr)
+        sys.exit(1)
     except (Stop, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         print("[FAIL]", str(error) if isinstance(error, Stop) else type(error).__name__, file=sys.stderr)
         sys.exit(1)

@@ -122,7 +122,7 @@ cr_web_main_menu() {
             cr_ui_card "s$((n+1))" "${services[n]}" 'Node service'
         done
         cr_ui_panel_open MANAGER
-        cr_ui_item s 'Add Node service' 'Register a private JSON settings file'
+        cr_ui_item s 'Add / resume Node service' 'Guided setup, Git access, credentials and HTTPS proxy'
         cr_ui_item r 'Isolated runtimes' 'List or install a checksum-pinned Node release'
         cr_ui_item a 'Add website' 'Guided profile and repository access setup'
         cr_ui_item u 'Update CR Server Tools'
@@ -184,10 +184,7 @@ cr_web_service_run() {
     python3 -B "$CR_WEB_LIB_DIR/service.py" "$@"
 }
 cr_web_service_add() {
-    local id settings
-    read -r -p 'Service ID: ' id || return 1
-    read -r -p 'Private JSON settings file: ' settings || return 1
-    cr_web_service_run configure "$id" "$settings"
+    cr_web_service_run wizard
 }
 cr_web_service_runtime_menu() {
     local action version checksum
@@ -212,6 +209,8 @@ cr_web_service_menu() {
     while true; do
         cr_web_clear; cr_ui_header 'NODE SERVICE' "$id"
         cr_web_service_run status
+        cr_ui_panel_open SETUP
+        cr_ui_item c 'Setup / resume / access credential'
         cr_ui_panel_open RELEASES
         cr_ui_item p 'Prepare exact commit'
         cr_ui_item d 'Publish prepared release'
@@ -229,6 +228,7 @@ cr_web_service_menu() {
         cr_ui_prompt action || return 0
         case "$action" in
           0|q) return 0;;
+          c) cr_web_service_run wizard "$id";;
           p) read -r -p 'Approved commit SHA: ' commit || return 0
              cr_web_service_run prepare "$id" "$commit";;
           d|b|x)
@@ -240,7 +240,9 @@ cr_web_service_menu() {
           a) cr_web_service_run start "$id";;
           t) cr_web_service_run stop "$id";;
           r) cr_web_service_run restart "$id";;
-          e) cr_web_service_run enable "$id";;
+          e)
+             read -r -p 'Actual application security, external HTTPS and ingress policy accepted? Type yes: ' confirm || return 0
+             if [[ "$confirm" == yes ]]; then cr_web_service_run enable "$id"; fi;;
           n) cr_web_service_run disable "$id";;
           l) cr_web_service_run logs "$id";;
           *) cr_web_warn 'Choose a listed service action.';;

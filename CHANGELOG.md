@@ -1,5 +1,10 @@
 # CR Server Tools changelog
 
+## 1.2.1 — candidate
+- Replace manual JSON-only Node service menu with resumable guided setup, installed runtime and unused CyberPanel website discovery, isolated accounts and read-only deploy key verification, pinned repo templates, hidden credentials and explicit pre-publish corrections.
+- Add guarded site-scoped OLS reverse proxy and per-VHost throttle setup, private backup/receipt, real non-root header/TLS/redirect/no-cache probe, rollback/key rotation and fail-closed publish gate for wizard-managed profiles.
+- Preserve WordPress and v1.2.0 release engine, existing runtime files and updater manifest. Add offline qualification script and Wizard failure-path fixtures; actual host/OLS acceptance pending.
+
 ## 1.2.0
 
 - Add isolated checksum-pinned Node runtimes on ARM64/x64; leave system Node/npm untouched.
