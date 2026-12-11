@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Current candidate: **1.2.0** (feature branch; stable 1.1.2 until accepted)
+Current accepted version: **1.2.0** (Oracle tool upgrade and legacy compatibility accepted; first real Node application deployment pending)
 
 The primary command is:
 
@@ -800,7 +800,7 @@ The canonical project version is stored in:
 
     VERSION
 
-Current candidate version:
+Current version:
 
     1.2.0
 
@@ -896,6 +896,6 @@ Private/internal CR Infinity infrastructure tooling unless otherwise specified.
 See [docs-workflow-1.1.md](docs-workflow-1.1.md) and [CHANGELOG.md](CHANGELOG.md).
 The original commands above remain available. `cr-web` now opens the website dashboard; select **Advanced tools** for the previous operations. The new WordPress release workflow is explicitly configured per site.
 
-## 1.2 Node service workflow (candidate)
+## 1.2 Node service workflow
 
-See [docs-workflow-1.2.md](docs-workflow-1.2.md) for isolated Node versions, dedicated users, private release receipts, guarded publish/rollback, systemd health and manual HTTPS proxy qualification. Existing WordPress workflows are unchanged. The `cr-web service` commands and Application Services menu are opt-in; no Oracle or website modifications are performed by developing this branch.
+See [docs-workflow-1.2.md](docs-workflow-1.2.md) for isolated Node versions, dedicated users, private release receipts, guarded publish/rollback, systemd health and manual HTTPS proxy qualification. Existing WordPress workflows are unchanged. The `cr-web service` commands and Application Services menu are opt-in. See [1.2.0 acceptance evidence](docs-acceptance-1.2.0.md) for the completed Oracle tool upgrade; first actual Node application deployment remains pending.

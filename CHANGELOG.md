@@ -6,7 +6,7 @@
 - Add separate data-only Node service settings, dedicated build/runtime users, private immutable releases and root-owned artifact receipts, guarded systemd publish/rollback/recovery, listener and HTTPS origin health checks.
 - Extend CR Web menu/CLI with Application Services, runtime manager and service controls. No automatic CyberPanel/VHost changes or legacy adoption.
 - Extend install/update manifests and validation; use existing installer rollback on failure. First upgrade from 1.1.x requires a full pinned checkout installer, not the old manifest-based updater.
-- 15/15 new isolated tests PASS in sandbox (exact adapter/test blobs verified); full legacy fixtures, installer/menu and actual Linux/Oracle deployment remain NOT_RUN. No release/merge.
+- 15/15 new isolated tests PASS in sandbox; subsequent Oracle Linux regression (30/30), menu and installer fixtures, actual tool upgrade and legacy HTTP health PASS per owner evidence. Real Node service deployment remains NOT_RUN.
 
 ## 1.1.2 — 2026-10-18
 
