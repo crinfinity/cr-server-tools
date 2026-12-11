@@ -1,6 +1,6 @@
 # CR Server Tools changelog
 
-## 1.2.0 — candidate
+## 1.2.0
 
 - Add isolated checksum-pinned Node runtimes on ARM64/x64; leave system Node/npm untouched.
 - Add separate data-only Node service settings, dedicated build/runtime users, private immutable releases and root-owned artifact receipts, guarded systemd publish/rollback/recovery, listener and HTTPS origin health checks.
@@ -31,3 +31,6 @@
 - First adapter scope is WordPress themes with Composer and Vite. Other stacks and CyberPanel website creation are future adapters.
 
 Tool/source checks do not constitute acceptance on Oracle, real WordPress/MySQL, Realtime/Push, Merchant App or a physical printer.
+
+### 1.2.0 acceptance — 2026-12-11
+- Owner Oracle qualification: 30/30 Python tests, Bash syntax, terminal and installer fixtures PASS. Installed upgrade, configuration checksum preservation, original Node/npm and four HTTP 200 sites verified by owner. See docs-acceptance-1.2.0.md. Real Node service deployment remains pending.
