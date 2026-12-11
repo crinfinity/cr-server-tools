@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Current stable version: **1.2.0** (Oracle tool upgrade and legacy compatibility accepted; first real Node application deployment pending)
+Current stable version: **1.2.1** (offline qualification accepted on GitHub CI and Oracle ARM64; installed upgrade and first real Node application deployment pending)
 
 The primary command is:
 
@@ -802,7 +802,7 @@ The canonical project version is stored in:
 
 Current version:
 
-    1.2.0
+    1.2.1
 
 Version changes should follow semantic versioning where practical:
 
@@ -900,6 +900,6 @@ The original commands above remain available. `cr-web` now opens the website das
 
 See [docs-workflow-1.2.md](docs-workflow-1.2.md) for isolated Node versions, dedicated users, private release receipts, guarded publish/rollback, systemd health and manual HTTPS proxy qualification. Existing WordPress workflows are unchanged. The `cr-web service` commands and Application Services menu are opt-in. See [1.2.0 acceptance evidence](docs-acceptance-1.2.0.md) for the completed Oracle tool upgrade; first actual Node application deployment remains pending.
 
-## 1.2.1 Node Service Setup Wizard (candidate)
+## 1.2.1 Node Service Setup Wizard
 
-Use the guided [s] Add / resume Node service menu after accepted upgrade. See [docs-workflow-1.2.1.md](docs-workflow-1.2.1.md). It reuses the installed runtime and release engine, provisions isolated accounts and deploy key, imports the pinned repo profile, prompts privately for credentials and applies/qualifies supported site-scoped OLS proxy configuration with backup/recovery. Offline qualification: `sudo bash tests/qualify.sh`. Do not deploy before acceptance.
+Use the guided [s] Add / resume Node service menu after accepted upgrade. See [docs-workflow-1.2.1.md](docs-workflow-1.2.1.md). It reuses the installed runtime and release engine, provisions isolated accounts and deploy key, imports the pinned repo profile, prompts privately for credentials and applies/qualifies supported site-scoped OLS proxy configuration with backup/recovery. Offline qualification: `sudo bash tests/qualify.sh`. See [1.2.1 acceptance evidence](docs-acceptance-1.2.1.md). Synchronize Windows to the promoted revision before a pinned tool update; actual Wizard/HTTPS application acceptance remains separate.

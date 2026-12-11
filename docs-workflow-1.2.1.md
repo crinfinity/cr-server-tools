@@ -1,6 +1,6 @@
-# 1.2.1 — Node Service Setup Wizard (candidate)
+# 1.2.1 — Node Service Setup Wizard
 
-Baseline: accepted v1.2.0 main aa8f17993333c1bbdacd0371ed0f3ab4838133e6. Owner requested complete interactive setup instead of manual SSH configuration. No Oracle changes, main promotion or tag in this development batch. Existing WordPress adapter, site/project schemas, deploy keys, ServiceControl, runtime manager and immutable release/rollback contract retained. No new runtime module or dependency; v1.2.0 updater already retrieves every changed installed file. Qualification script and optional CI are source-only.
+Baseline: accepted v1.2.0 main aa8f17993333c1bbdacd0371ed0f3ab4838133e6. Owner requested complete interactive setup instead of manual SSH configuration. Development candidate 125c32e10b42ede7a044305c5256966470d9f81e accepted for release by owner on 2026-12-12; see [qualification evidence](docs-acceptance-1.2.1.md). Promotion is documentation-only relative to that candidate. No real service or Oracle configuration changes were performed by the promotion. Existing WordPress adapter, site/project schemas, deploy keys, ServiceControl, runtime manager and immutable release/rollback contract retained. No new runtime module or dependency; v1.2.0 updater already retrieves every changed installed file. Qualification script and optional CI are source-only.
 
 ## Operator workflow
 
@@ -19,7 +19,7 @@ The Wizard can resume via [s] same ID or [sN] → [c] Setup/resume/access creden
 
 ## Qualification
 
-GitHub feature branch candidate → Windows Local sync exact SHA/clean → offline Linux fixtures (sudo bash tests/qualify.sh) → authorized main promotion/release → installed v1.2.0 [u] updater (manifest unchanged) → actual Wizard qualification on a dedicated new site. CI, if available, runs only offline fixtures using pinned checkout and read-only contents permission. No real credentials, useradd, OLS reload, application start or server writes in fixture tests. Legacy tests 30 Python + two Shell fixtures; new Wizard tests 18. Actual Oracle 1.9.3 proxy, real deploy key, ARM64 application build, credential injection, service startup and external browser acceptance are separate NOT_RUN gates. Keep version 1.2.0 installed until offline qualification accepted and use pinned update. Node 24.24.0 already installed on Oracle per owner evidence; do not reinstall.
+GitHub feature branch candidate → Windows Local sync exact SHA/clean → offline Linux fixtures (sudo bash tests/qualify.sh) → authorized main promotion/release → installed v1.2.0 [u] updater (manifest unchanged) → actual Wizard qualification on a dedicated new site. CI, if available, runs only offline fixtures using pinned checkout and read-only contents permission. No real credentials, useradd, OLS reload, application start or server writes in fixture tests. Legacy tests 30 Python + two Shell fixtures; new Wizard tests 18. Actual Oracle 1.9.3 proxy, real deploy key, ARM64 application build, credential injection, service startup and external browser acceptance are separate NOT_RUN gates. Offline qualification is accepted. Verify promoted Windows Local SHA and clean state, then use the v1.2.0 updater with CR_SERVER_TOOLS_CHANNEL pinned to the approved release commit; verify configuration checksums, original runtime versions and existing website health after update. Node 24.24.0 already installed on Oracle per owner evidence; do not reinstall.
 
 ## Known limits
 
