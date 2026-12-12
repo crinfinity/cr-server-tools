@@ -13,7 +13,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib/cr-web
 import service as m
 from project import Stop, atomic
 from service_policy import (domain_name, environment_line, vhost_mapping, vhost_throttle,
-                            proxy_config, top_blocks, SENSITIVE_FILE_DENIAL_BLOCK)
+                            proxy_config, top_blocks, SENSITIVE_FILE_DENIAL_BLOCK,
+                            ols_validation_warnings)
 
 DOMAIN = "app.example.com"
 KEY = "a" * 64
@@ -78,6 +79,14 @@ vhssl  {
   certChain               1
   sslProtocol             24
 }
+"""
+
+
+# Exact warning forms observed with the original, working Oracle OLS 1.9.3 config.
+OLS_WARNINGS = """2026-12-12 02:02:20.301848 [WARN] [PlainConf] [httpServerConfig:] Not support [autossl 1] in file /usr/local/lsws/conf/httpd_config.conf:20
+2026-12-12 02:02:20.301894 [WARN] [PlainConf] [httpServerConfig:] Not support [acmeemail admin@cyberpanel.net] in file /usr/local/lsws/conf/httpd_config.conf:21
+2026-12-12 02:02:20.304948 [WARN] [617899] [config:server:vhosts:vhost:Example] Uid of /usr/local/lsws/Example/html/ is 0, smaller than minimum requirement 11, use server uid!
+2026-12-12 02:02:20.304956 [WARN] [617899] [config:server:vhosts:vhost:Example] Gid of /usr/local/lsws/Example/html/ is 65534, smaller than minimum requirement 10, use server gid!
 """
 
 
@@ -192,6 +201,28 @@ class Policy(unittest.TestCase):
                                  "HTTP/1.1 403 Forbidden\n\n" + KEY):
                     with self.subTest(response=response), self.assertRaises(Stop):
                         m.qualify_sensitive_denials(Mock(return_value=response), nonce, KEY)
+
+    def test_ols_validation_accepts_only_observed_warning_forms(self):
+        expected = ["acmeemail", "autossl", "example-gid", "example-uid"]
+        self.assertEqual(ols_validation_warnings(1, OLS_WARNINGS), expected)
+        self.assertEqual(ols_validation_warnings(0, OLS_WARNINGS), expected)
+        self.assertEqual(ols_validation_warnings(0, ""), [])
+        self.assertEqual(ols_validation_warnings(1, OLS_WARNINGS.replace("617899", "123")), expected)
+        self.assertEqual(ols_validation_warnings(1, OLS_WARNINGS.replace(".conf:20", ".conf:24")), expected)
+
+    def test_ols_validation_rejects_error_unknown_or_missing_diagnostics(self):
+        for code, output in (
+            (1, ""), (2, OLS_WARNINGS), (-9, OLS_WARNINGS),
+            (1, OLS_WARNINGS + "[WARN] Unknown directive\n"),
+            (0, OLS_WARNINGS + "[ERROR] Invalid proxy\n"),
+            (0, "Fatal error\n"),
+            (1, OLS_WARNINGS.replace("vhost:Example", "vhost:app.example.com")),
+            (1, OLS_WARNINGS.replace("autossl 1", "autossl 2")),
+            (1, OLS_WARNINGS.replace("[WARN]", "[ERROR]", 1)),
+            (1, OLS_WARNINGS + "unexpected trailing output\n"),
+        ):
+            with self.subTest(code=code, output=output), self.assertRaises(Stop):
+                ols_validation_warnings(code, output)
 
     def test_block_parser_handles_heredoc_braces(self):
         result = top_blocks("context / {\n  extraHeaders <<<END\nHeader set X-Test {a}\nEND\n}\n")
@@ -318,13 +349,34 @@ class Wizard(unittest.TestCase):
         atomic(self.w.proxy_backup, VHOST)
         atomic(self.w.main_backup, MAIN)
         with patch.object(m, "admin_vhost", return_value=path), patch.object(m, "main_config", return_value=main), \
-                patch.object(m, "run") as command:
+                patch.object(m, "run") as command, \
+                patch.object(m.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=1, stdout="", stderr=OLS_WARNINGS)) as validation:
             self.w.proxy_restore(receipt)
+        validation.assert_called_once()
         self.assertEqual(path.read_text(), VHOST)
         self.assertEqual(main.read_text(), MAIN)
         self.assertNotEqual((self.w.creds / "proxy-key").read_text().strip(), KEY)
         self.assertEqual(json.loads(self.w.proxy_receipt.read_text())["phase"], "restored")
-        self.assertEqual(command.call_count, 2)
+        command.assert_called_once_with([m.OLS / "bin/lswsctrl", "restart"], capture=True)
+
+    def test_ols_baseline_and_candidate_diagnostics_remain_strict_and_private(self):
+        with patch.object(m.subprocess, "run", return_value=SimpleNamespace(
+                returncode=1, stdout=OLS_WARNINGS, stderr="")):
+            baseline = self.w.validate_ols("baseline")
+            self.assertEqual(self.w.validate_ols("candidate", baseline), baseline)
+            with self.assertRaises(Stop):
+                self.w.validate_ols("candidate", [])
+        with patch.object(m.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0, stdout=OLS_WARNINGS, stderr="[ERROR] invalid " + KEY)):
+            with self.assertRaises(Stop) as raised:
+                self.w.validate_ols("candidate", baseline)
+        self.assertIn("exit 0", str(raised.exception))
+        self.assertNotIn(KEY, str(raised.exception))
+        log = self.config / ".ols-fixture-candidate.log"
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(KEY, log.read_text())
+        self.assertIn("[REDACTED]", log.read_text())
 
     def test_proxy_rollback_refuses_concurrent_main_change(self):
         path, main, receipt = self.ready_fixture()

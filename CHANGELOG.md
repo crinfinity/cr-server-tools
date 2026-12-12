@@ -1,5 +1,10 @@
 # CR Server Tools changelog
 
+## 1.2.3 — OpenLiteSpeed runtime validation hotfix candidate
+- Handle only the four observed legacy OLS warnings from the working Oracle baseline, including warning-only exit 1. Check diagnostic content even at exit 0; reject all unknown output and newly introduced warnings.
+- Validate the baseline before modifying configuration; preserve the warning baseline in the receipt, support recovery of a v1.2.2 interrupted receipt, and keep strict reload and real proxy probes. Store private redacted validation diagnostics and report original/recovery failure separately.
+- Offline tests cover warning classification, new warning rejection, error at exit 0, private diagnostics and recovery with warning-only exit 1. Actual OLS acceptance remains pending.
+
 ## 1.2.2 — CyberPanel compatibility hotfix candidate
 - Recognize and retain only the exact observed five-rule CyberPanel sensitive-file denial heredoc; continue rejecting unknown, modified, incomplete or duplicate rewrite blocks.
 - Qualify all five denied paths at root and nested URLs through the actual HTTPS proxy before publish; the disposable upstream returns 418 for these paths, so its rejection cannot be mistaken for an OLS 403.

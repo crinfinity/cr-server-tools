@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in Node service adapter. No WordPress state or global runtime changes."""
 import argparse
+from collections import Counter
 import contextlib
 import getpass
 import grp
@@ -30,7 +31,8 @@ from project import Stop, atomic, load
 from service_policy import (ID, SHA, DIGEST, VERSION, match, settings, unit_text,
                             runtime_package, archive_member, domain_name, environment_line,
                             vhost_mapping, vhost_throttle, proxy_config,
-                            SENSITIVE_FILE_DENIAL_BLOCK, sensitive_probe_paths)
+                            SENSITIVE_FILE_DENIAL_BLOCK, sensitive_probe_paths,
+                            ols_validation_warnings)
 
 P = pathlib.Path
 CONFIG = P("/etc/cr-web/services.d")
@@ -1018,6 +1020,26 @@ class SetupWizard:
         if confirm("Reveal once in this private terminal (do not share output)"):
             print(private_text(self.creds / name).strip())
 
+    def validate_ols(self, stage, baseline=None):
+        # Only this command has the documented warning-only exit-status exception.
+        # Keep stdout and stderr for a private diagnostic, never echo raw config.
+        result = subprocess.run([str(OLS / "bin/lshttpd"), "-t"], cwd="/",
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, errors="replace", timeout=120, check=False)
+        output = result.stdout + "\n" + result.stderr
+        try:
+            warnings = ols_validation_warnings(result.returncode, output)
+            if baseline is not None and Counter(warnings) - Counter(baseline):
+                raise Stop("New OpenLiteSpeed warnings compared with original configuration")
+        except Stop as error:
+            log = CONFIG / (".ols-" + self.site + "-" + stage + ".log")
+            redacted = re.sub(r"(?i)[a-f0-9]{64}", "[REDACTED]", output)
+            atomic(log, "Exit code: " + str(result.returncode) + "\n" + redacted[:65536])
+            raise Stop(f"OLS {stage} validation: {error}; exit {result.returncode}; private log: {log}") from None
+        print(f"[PASS] OLS {stage} validation: exit {result.returncode}, "
+              f"{len(warnings)} recognized legacy warnings")
+        return warnings
+
     def proxy_restore(self, receipt):
         path = admin_vhost(self.data["profile"]["domain"])
         if str(path) != receipt["path"] or digest(path) not in (receipt["original"], receipt["candidate"]):
@@ -1033,7 +1055,7 @@ class SetupWizard:
         os.chown(path, receipt["uid"], receipt["gid"])
         atomic(main, main_original, receipt["main_mode"])
         os.chown(main, receipt["main_uid"], receipt["main_gid"])
-        run([OLS / "bin/lshttpd", "-t"], capture=True)
+        self.validate_ols("restore", receipt.get("baseline_warnings"))
         run([OLS / "bin/lswsctrl", "restart"], capture=True)
         atomic(self.creds / receipt["credential"], secrets.token_hex(32) + "\n")
         receipt["phase"] = "restored"
@@ -1093,9 +1115,12 @@ class SetupWizard:
             raise Stop("Proxy setup deferred")
         if admin_vhost(domain) != path or path.read_bytes().decode() != original or main.read_bytes().decode() != main_original:
             raise Stop("Virtual host changed; review again")
+        baseline_warnings = self.validate_ols("baseline")
+        if admin_vhost(domain) != path or path.read_bytes().decode() != original or main.read_bytes().decode() != main_original:
+            raise Stop("Virtual host changed during baseline validation; review again")
         info = path.lstat()
         main_info = main.lstat()
-        receipt = {"phase": "switching", "path": str(path), "credential": name,
+        receipt = {"phase": "switching", "baseline_warnings": baseline_warnings, "path": str(path), "credential": name,
                    "main_original": hashlib.sha256(main_original.encode()).hexdigest(),
                    "main_candidate": hashlib.sha256(main_candidate.encode()).hexdigest(),
                    "main_mode": stat.S_IMODE(main_info.st_mode),
@@ -1114,15 +1139,20 @@ class SetupWizard:
             if main_candidate != main_original:
                 atomic(main, main_candidate, receipt["main_mode"])
                 os.chown(main, receipt["main_uid"], receipt["main_gid"])
-            run([OLS / "bin/lshttpd", "-t"], capture=True)
+            self.validate_ols("candidate", baseline_warnings)
             run([OLS / "bin/lswsctrl", "restart"], capture=True)
             self.qualify_proxy(profile, header, key, SENSITIVE_FILE_DENIAL_BLOCK in candidate)
             if digest(path) != receipt["candidate"] or digest(main) != receipt["main_candidate"]:
                 raise Stop("Virtual host modified during qualification")
             private_proxy_copies(path, key)
-        except (Stop, OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
-            self.proxy_restore(receipt)
-            raise Stop("Proxy qualification failed; service was not published")
+        except (Stop, OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            detail = str(error) if isinstance(error, Stop) else type(error).__name__
+            try:
+                self.proxy_restore(receipt)
+            except (Stop, OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as recovery:
+                recovery_detail = str(recovery) if isinstance(recovery, Stop) else type(recovery).__name__
+                raise Stop(f"Proxy qualification failed ({detail}); recovery held ({recovery_detail})") from None
+            raise Stop(f"Proxy qualification failed ({detail}); original restored; service was not published") from None
         receipt["phase"] = "verified"
         atomic(self.proxy_receipt, json.dumps(receipt, indent=2) + "\n")
         print("[PASS] HTTPS proxy, header replacement, HTTP redirect and no-cache probe")

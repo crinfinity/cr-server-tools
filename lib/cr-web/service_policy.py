@@ -204,6 +204,35 @@ SENSITIVE_FILE_DENIALS = (
 SENSITIVE_FILE_DENIAL_BLOCK = "\n".join(SENSITIVE_FILE_DENIALS)
 
 
+# Narrow compatibility for owner-observed OLS 1.9.3 diagnostics only.
+# Do not accept arbitrary WARN messages or rely on exit status alone.
+OLS_KNOWN_WARNINGS = {
+    "autossl": r"\[PlainConf\] \[httpServerConfig:\] Not support \[autossl 1\] in file /usr/local/lsws/conf/httpd_config\.conf:\d+",
+    "acmeemail": r"\[PlainConf\] \[httpServerConfig:\] Not support \[acmeemail admin@cyberpanel\.net\] in file /usr/local/lsws/conf/httpd_config\.conf:\d+",
+    "example-uid": r"\[\d+\] \[config:server:vhosts:vhost:Example\] Uid of /usr/local/lsws/Example/html/ is 0, smaller than minimum requirement 11, use server uid!",
+    "example-gid": r"\[\d+\] \[config:server:vhosts:vhost:Example\] Gid of /usr/local/lsws/Example/html/ is 65534, smaller than minimum requirement 10, use server gid!",
+}
+
+
+def ols_validation_warnings(returncode, output):
+    """Return known warning identifiers; any other diagnostic fails closed."""
+    if returncode not in (0, 1):
+        raise Stop("Unexpected OpenLiteSpeed validation exit status")
+    warnings = []
+    prefix = r"(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+\s+)?\[WARN\]\s+"
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        known = next((name for name, pattern in OLS_KNOWN_WARNINGS.items()
+                      if re.fullmatch(prefix + pattern, line.strip())), None)
+        if known is None:
+            raise Stop("Unexpected OpenLiteSpeed validation diagnostic")
+        warnings.append(known)
+    if returncode == 1 and not warnings:
+        raise Stop("OpenLiteSpeed validation failed without recognized diagnostics")
+    return sorted(warnings)
+
+
 def sensitive_probe_paths(nonce):
     names = (".env", ".git/config", ".htpasswd", ".user.ini", ".htaccess")
     return tuple(prefix + name for prefix in ("/", "/" + nonce + "/") for name in names)
