@@ -435,6 +435,164 @@ class Wizard(unittest.TestCase):
         with self.assertRaises(Stop):
             m.wizard_gate(self.w.s)
 
+    def r3_fixture(self):
+        receipt_path, receipt, path, main, gateway, secret, private = self.php_gateway_fixture()
+        target = self.root / "approved-release"
+        artifacts = target / "deploy/php-gateway"
+        artifacts.mkdir(parents=True)
+        r2 = gateway.read_text()
+        r3 = "<?php // isolated R3 fixture\n"
+        atomic(artifacts / "r2.php", r2, 0o644)
+        atomic(artifacts / "r3.php", r3, 0o644)
+        atomic(target / "dist/src/console/passkeys.js", "// fixture\n", 0o640)
+        old = self.root / "old-release"
+        old.mkdir()
+        service = self.w.s
+        service.state = {"published": "a" * 40, "prepared": m.BRIDGE_RELEASE, "phase": "published"}
+        for name, value in (("BRIDGE_SITE", service.site), ("BRIDGE_DOMAIN", DOMAIN),
+                            ("PHP_GATEWAY_R3_SHA256", m.digest(artifacts / "r3.php"))):
+            p = patch.object(m, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for p in (patch.object(m, "bridge_scope"), patch.object(m, "require_bridge_maintenance", return_value=m.BRIDGE_RELEASE),
+                  patch.object(service, "verify", side_effect=lambda sha: target if sha == m.BRIDGE_RELEASE else old)):
+            p.start()
+            self.addCleanup(p.stop)
+        rows = [{"case": name, "pass": True, "status": 403, "upstream": False, "outcome": "edge-rejected"}
+                for name in sorted(m.r3_normalized_names())]
+        verified = {"schema": 1, "kind": "php-gateway-r3", "phase": "verified", "domain": DOMAIN,
+                    "port": 3792, "contract": "normalized-header-v3", "gateway_sha256": m.PHP_GATEWAY_R3_SHA256,
+                    "r2_receipt_sha256": m.digest(receipt_path), "legacy_checks": 81,
+                    "checks": 81 + len(m.r3_case_names()), "passkey_cases": sorted(m.r3_case_names()),
+                    "normalized_observations": rows}
+        return gateway, r2, r3, receipt_path, secret, verified
+
+    def test_r3_receipt_requires_original_receipt_and_complete_runtime_cases(self):
+        gateway, r2, r3, original, secret, receipt = self.r3_fixture()
+        original_bytes, key_bytes = original.read_bytes(), secret.read_bytes()
+        self.assertEqual(m.php_gateway_gate(self.w.s), 2)
+        atomic(gateway, r3, 0o644)
+        with self.assertRaises(Stop):
+            m.php_gateway_gate(self.w.s)
+        sidecar = m.php_gateway_r3_receipt(self.w.site)
+        self.assertEqual(len(m.r3_case_names()), 59)
+        self.assertEqual(len(set(m.r3_case_names())), 59)
+        self.assertEqual(len(m.r3_normalized_names()), 22)
+        atomic(sidecar, json.dumps(receipt))
+        self.assertEqual(m.php_gateway_gate(self.w.s), 3)
+        for changed in ({"phase":"switching"}, {"checks":139}, {"legacy_checks":80},
+                        {"passkey_cases":receipt["passkey_cases"][:-1]},
+                        {"r2_receipt_sha256":"0"*64}, {"gateway_sha256":"0"*64},
+                        {"normalized_observations":receipt["normalized_observations"][:-1]}):
+            with self.subTest(changed=list(changed)), self.assertRaises(Stop):
+                atomic(sidecar, json.dumps({**receipt, **changed}))
+                m.php_gateway_gate(self.w.s)
+        rows = [dict(row) for row in receipt["normalized_observations"]]
+        invalid = next(row for row in rows if row["case"].endswith("duplicate identical invalid"))
+        invalid.update(status=200, upstream=True, outcome="normalized-valid")
+        atomic(sidecar, json.dumps({**receipt, "normalized_observations":rows}))
+        with self.assertRaises(Stop):
+            m.php_gateway_gate(self.w.s)
+        atomic(sidecar, json.dumps(receipt))
+        atomic(gateway, r2, 0o644)
+        with self.assertRaises(Stop):
+            m.php_gateway_gate(self.w.s)
+        atomic(gateway, r3, 0o644)
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertEqual(secret.read_bytes(), key_bytes)
+        self.assertEqual(m.php_gateway_gate(self.w.s), 3)
+
+    def test_passkey_mode_requires_verified_r3_and_compatible_release(self):
+        gateway, r2, r3, _, _, receipt = self.r3_fixture()
+        original_env = self.w.env_path.read_bytes()
+        with self.assertRaises(Stop):
+            m.set_passkey_mode(self.w.s, "1")
+        self.assertEqual(self.w.env_path.read_bytes(), original_env)
+        atomic(self.w.env_path, original_env.decode() + "CR_PASSKEYS_ENABLED=1\n")
+        with self.assertRaises(Stop):
+            m.wizard_gate(self.w.s)
+        m.set_passkey_mode(self.w.s, "0")
+        atomic(gateway, r3, 0o644)
+        atomic(m.php_gateway_r3_receipt(self.w.site), json.dumps(receipt))
+        m.set_passkey_mode(self.w.s, "1")
+        self.assertTrue(m.passkey_flag(self.w.s))
+        m.require_passkey_release(self.w.s, m.BRIDGE_RELEASE)
+        with self.assertRaises(Stop):
+            m.require_passkey_release(self.w.s, "a"*40)
+        m.set_passkey_mode(self.w.s, "0")
+        self.assertFalse(m.passkey_flag(self.w.s))
+        m.require_passkey_release(self.w.s, "a"*40)
+        self.assertEqual(self.w.env_path.read_text(), original_env.decode() + "CR_PASSKEYS_ENABLED=0\n")
+        with self.assertRaises(Stop):
+            m.set_passkey_mode(self.w.s, "true")
+
+    def test_r3_migration_only_records_receipt_after_matrix_and_retains_r2_on_restore(self):
+        gateway, r2, r3, original, secret, receipt = self.r3_fixture()
+        before = (original.read_bytes(), secret.read_bytes(), self.w.env_path.read_bytes())
+        sidecar = m.php_gateway_r3_receipt(self.w.site)
+        def qualify(service):
+            self.assertEqual(gateway.read_text(), r3)
+            self.assertFalse(sidecar.exists())
+            return receipt["checks"], receipt["normalized_observations"]
+        with patch.object(m, "legacy_gateway_health", return_value={"fixture":"200"}), \
+                patch.object(m, "qualify_gateway_r3", side_effect=qualify):
+            m.migrate_gateway_r3(self.w.s, m.BRIDGE_RELEASE)
+        self.assertEqual(m.php_gateway_gate(self.w.s), 3)
+        self.assertEqual((original.read_bytes(), secret.read_bytes(), self.w.env_path.read_bytes()), before)
+        m.restore_gateway_r2(self.w.s, m.BRIDGE_RELEASE)
+        self.assertEqual(gateway.read_text(), r2)
+        self.assertFalse(sidecar.exists())
+        self.assertEqual(len(list(self.config.glob(sidecar.name + ".retired-*"))), 1)
+        self.assertEqual(m.php_gateway_gate(self.w.s), 2)
+        self.assertEqual((original.read_bytes(), secret.read_bytes(), self.w.env_path.read_bytes()), before)
+
+    def test_r3_migration_failure_and_interrupted_replacement_do_not_accept_receipt(self):
+        gateway, r2, r3, _, _, receipt = self.r3_fixture()
+        sidecar = m.php_gateway_r3_receipt(self.w.site)
+        with patch.object(m, "legacy_gateway_health", return_value={"fixture":"200"}), \
+                patch.object(m, "qualify_gateway_r3", side_effect=Stop("fixture matrix failure")), \
+                self.assertRaisesRegex(Stop, "fixture matrix failure"):
+            m.migrate_gateway_r3(self.w.s, m.BRIDGE_RELEASE)
+        self.assertEqual(gateway.read_text(), r2)
+        self.assertFalse(sidecar.exists())
+        with patch.object(m, "legacy_gateway_health", return_value={"fixture":"200"}), \
+                patch.object(m, "qualify_gateway_r3", return_value=(139, receipt["normalized_observations"])), \
+                self.assertRaises(Stop):
+            m.migrate_gateway_r3(self.w.s, m.BRIDGE_RELEASE)
+        self.assertEqual(gateway.read_text(), r2)
+        self.assertFalse(sidecar.exists())
+        atomic(gateway, r3, 0o644)
+        with self.assertRaises(Stop):
+            m.php_gateway_gate(self.w.s)
+        m.restore_gateway_r2(self.w.s, m.BRIDGE_RELEASE)
+        self.assertEqual(gateway.read_text(), r2)
+        atomic(gateway, "<?php // foreign change\n", 0o644)
+        with self.assertRaises(Stop):
+            m.restore_gateway_r2(self.w.s, m.BRIDGE_RELEASE)
+        self.assertIn("foreign change", gateway.read_text())
+
+    def test_gateway_maintenance_refuses_running_or_unsettled_service(self):
+        service = SimpleNamespace(site=m.BRIDGE_SITE,
+                                  c={"domain":m.BRIDGE_DOMAIN,"port":3792,
+                                     "repository":"git@github.com:crinfinity/cr-notification-bridge.git",
+                                     "branch":"feature/p01-discord-core"},
+                                  unit="fixture.service", state={"phase":"published","published":"a"*40},
+                                  installed_unit=lambda:None, current_commit=lambda:"a"*40, listeners=lambda:"")
+        with patch.object(m, "run", side_effect=["inactive","disabled"]):
+            self.assertEqual(m.require_bridge_maintenance(service), "a"*40)
+        for values in (["active","disabled"], ["inactive","enabled"]):
+            with patch.object(m, "run", side_effect=values), self.assertRaises(Stop):
+                m.require_bridge_maintenance(service)
+        service.listeners = lambda:"busy"
+        with patch.object(m, "run", side_effect=["inactive","disabled"]), self.assertRaises(Stop):
+            m.require_bridge_maintenance(service)
+        service.state["phase"] = "switching"
+        with self.assertRaises(Stop):
+            m.require_bridge_maintenance(service)
+        service.site = "foreign"
+        with self.assertRaises(Stop):
+            m.bridge_scope(service)
+
     def test_php_gateway_receipt_blocks_old_proxy_wizard(self):
         self.php_gateway_fixture()
         with self.assertRaises(Stop):

@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Release candidate: **1.2.4** (adoption of the verified PHP Gateway R2; qualification and release approval required). Candidate v1.2.3 is installed on Oracle. The owner reported 81/81 PHP gateway runtime checks, and the gateway is retained. First real Node application deployment remains pending.
+Release candidate: **1.2.5** (R2/R3 PHP Gateway compatibility for the CR Notification Bridge Passkeys release; offline qualification and deployment approval required). The retained R2 81/81 Oracle evidence is historical; actual R3 runtime, exact installed release and Passkey device acceptance remain pending. See [Node setup and deployment contract](docs-workflow-1.2.1.md#125--bridge-r3-final-integration).
 
 The primary command is:
 

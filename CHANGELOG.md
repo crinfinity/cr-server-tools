@@ -1,5 +1,9 @@
 # CR Server Tools changelog
 
+## 1.2.5 — Bridge PHP Gateway R3 compatibility candidate
+- Keep the original verified R2 receipt and all ownership/configuration/credential checks. Accept only exact R3 source with its own private runtime receipt bound to the original receipt; R3 re-runs all 81 legacy cases plus 59 Passkey ingress cases (140 total), including normalized headers and HTTP/2. The runtime matrix is not claimed PASS by offline fixtures.
+- Add one narrowly scoped stopped-service gateway transition and exact R2 restoration, reusing immutable prepared Bridge release artifacts. No new VHost, credentials, service unit or release engine. Passkeys flag requires verified R3 and compatible immutable code; existing rollback remains available with flag off. No production change in this candidate.
+
 ## 1.2.4 — Verified PHP gateway adoption candidate
 - Adopt the existing, operator-qualified R2 PHP gateway only: validate its private receipt, exact gateway source hash, original/current VHost and main configuration digests, restored prior OLS receipt, credential equality, dedicated PHP account/group, permissions and absence of the current key in OLS configuration copies.
 - Require the gate for prepare, publish, rollback, start, restart and enable for the PHP gateway; stop the old proxy wizard from changing the retained gateway or credentials. Preserve existing OLS and WordPress paths.

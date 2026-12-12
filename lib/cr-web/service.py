@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in Node service adapter. No WordPress state or global runtime changes."""
 import argparse
+import collections
 from collections import Counter
 import contextlib
 import getpass
@@ -427,6 +428,9 @@ class Service:
         self.check_runtime()
         self.verify(commit)
         previous = self.current_commit()
+        require_passkey_release(self, commit)
+        if previous:
+            require_passkey_release(self, previous)
         if self.state.get("phase") == "switching":
             raise Stop("Interrupted publish; inspect service and receipt before recovery")
         if previous != self.state.get("published"):
@@ -482,6 +486,7 @@ class Service:
         elif pending.exists():
             raise Stop("Foreign pending release")
         if previous:
+            require_passkey_release(self, previous)
             self.switch(previous)
             try:
                 run(["systemctl", "start", self.unit])
@@ -508,9 +513,15 @@ class Service:
                 raise Stop("Service operation already active") from exc
             self.state = load(trusted(self.state_path, private=True)) if self.state_path.exists() else {}
             if (action in ("publish", "start", "restart", "enable")
-                    or (action in ("prepare", "rollback") and has_php_gateway(self.site))):
+                    or (action in ("prepare", "rollback", "recover") and has_php_gateway(self.site))):
                 wizard_gate(self)
-            if action == "prepare":
+            if action == "gateway-r3":
+                migrate_gateway_r3(self, value)
+            elif action == "gateway-r3-restore":
+                restore_gateway_r2(self, value)
+            elif action == "passkeys-mode":
+                set_passkey_mode(self, value)
+            elif action == "prepare":
                 self.prepare(value)
             elif action == "publish":
                 self.publish(self.state.get("prepared"))
@@ -534,6 +545,7 @@ class Service:
                     current = self.current_commit()
                     if not current or current != self.state.get("published") or self.state.get("phase") == "switching":
                         raise Stop("No accepted current release")
+                    require_passkey_release(self, current)
                     if action == "enable":
                         self.health()
                     if action == "start" and self.listeners():
@@ -559,6 +571,10 @@ OLS = P("/usr/local/lsws")
 PHP_GATEWAY_HOME = P("/home")
 # Exact PHP ingress artifact exercised by the owner on Oracle in the R2 matrix.
 PHP_GATEWAY_R2_SHA256 = "36729279069c53902b411b8bea03a3e047c61008a30712b51b86e2fb4ecc1d18"
+PHP_GATEWAY_R3_SHA256 = "f20073cb73a836d6742efee8ad3f698f740279cba64370c149fe045cd4c753af"
+BRIDGE_SITE = "cr-notification-bridge"
+BRIDGE_DOMAIN = "bot.crinfinity.com"
+BRIDGE_RELEASE = "82cba279992d0f4c30357750ff7ad23ef9c83079"
 BUILD_HOMES = P("/var/lib/cr-web-build")
 GITHUB_HOST = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
@@ -677,9 +693,13 @@ def php_gateway_receipt(site):
     return CONFIG / (".php-gateway-" + site + ".json")
 
 
+def php_gateway_r3_receipt(site):
+    return CONFIG / (".php-gateway-" + site + ".r3.json")
+
+
 def has_php_gateway(site):
-    path = php_gateway_receipt(site)
-    return path.exists() or path.is_symlink()
+    return any(path.exists() or path.is_symlink() for path in
+               (php_gateway_receipt(site), php_gateway_r3_receipt(site)))
 
 
 def php_gateway_file(path, mode, gid=None, is_directory=False):
@@ -694,8 +714,18 @@ def php_gateway_file(path, mode, gid=None, is_directory=False):
     return path
 
 
-def php_gateway_gate(service):
-    """Adopt only an existing, verified R2 lab; never install or change ingress."""
+def normalized_gateway_evidence(observations):
+    if (not isinstance(observations, list) or len(observations) != 22
+            or any(not isinstance(row, dict) or row.get("pass") is not True
+                   or row.get("outcome") not in ("normalized-valid", "upstream-rejected", "edge-rejected")
+                   or (row.get("status") != 200 if row.get("outcome") == "normalized-valid"
+                       else row.get("status") not in (400, 403)) for row in observations)
+            or len({row.get("case") for row in observations}) != 22):
+        raise Stop("Incomplete PHP gateway normalized-header evidence")
+
+
+def php_gateway_baseline(service):
+    """Verify the original R2 receipt and all unchanged ingress invariants."""
     receipt = load(trusted(php_gateway_receipt(service.site), private=True))
     domain = service.c["domain"]
     port = service.c["port"]
@@ -713,14 +743,7 @@ def php_gateway_gate(service):
     if (not service.c["https_health"] or "proxy-key" not in service.c["credentials"]
             or any(receipt.get(name) != value for name, value in expected.items())):
         raise Stop("PHP gateway R2 receipt is not accepted")
-    observations = receipt.get("normalized_observations")
-    if (not isinstance(observations, list) or len(observations) != 22
-            or any(not isinstance(row, dict) or row.get("pass") is not True
-                   or row.get("outcome") not in ("normalized-valid", "upstream-rejected", "edge-rejected")
-                   or (row.get("status") != 200 if row.get("outcome") == "normalized-valid"
-                       else row.get("status") not in (400, 403)) for row in observations)
-            or len({row.get("case") for row in observations}) != 22):
-        raise Stop("Incomplete PHP gateway normalized-header evidence")
+    normalized_gateway_evidence(receipt.get("normalized_observations"))
     if (digest(path) != receipt.get("candidate")
             or digest(main_config()) != receipt.get("main")
             or digest(trusted(backup, private=True)) != receipt.get("original")):
@@ -748,8 +771,6 @@ def php_gateway_gate(service):
     php_gateway_file(private, 0o750, group.gr_gid, is_directory=True)
     php_gateway_file(secret, 0o640, group.gr_gid)
     php_gateway_file(gateway, 0o644)
-    if digest(gateway) != PHP_GATEWAY_R2_SHA256:
-        raise Stop("PHP gateway source changed")
     key = private_text(CONFIG / (service.site + ".credentials") / "proxy-key").strip()
     if (not match(DIGEST, key) or digest(secret) != receipt.get("credential_digest")
             or not hmac.compare_digest(secret.read_bytes(), (key + "\n").encode())):
@@ -761,14 +782,562 @@ def php_gateway_gate(service):
             raise Stop("Unexpected OLS configuration copy: " + copy.name)
         if key.encode() in copy.read_bytes():
             raise Stop("Current PHP gateway key in OLS configuration copy: " + copy.name)
-    print("[PASS] PHP gateway R2 receipt, configuration and credential isolation verified")
+    return gateway
+
+
+def bridge_scope(service):
+    if (service.site != BRIDGE_SITE or service.c["domain"] != BRIDGE_DOMAIN
+            or service.c["port"] != 3792
+            or service.c["repository"] != "git@github.com:crinfinity/cr-notification-bridge.git"
+            or service.c["branch"] != "feature/p01-discord-core"):
+        raise Stop("R3 migration is limited to the approved Bridge profile")
+
+
+def r3_receipt_evidence(service):
+    bridge_scope(service)
+    path = php_gateway_r3_receipt(service.site)
+    receipt = load(trusted(path, private=True))
+    expected = {"schema": 1, "kind": "php-gateway-r3", "phase": "verified",
+                "domain": service.c["domain"], "port": service.c["port"],
+                "contract": "normalized-header-v3", "gateway_sha256": PHP_GATEWAY_R3_SHA256,
+                "r2_receipt_sha256": digest(trusted(php_gateway_receipt(service.site), private=True)),
+                "legacy_checks": 81, "checks": 81 + len(r3_case_names()),
+                "passkey_cases": sorted(r3_case_names())}
+    if any(receipt.get(name) != value for name, value in expected.items()):
+        raise Stop("PHP gateway R3 receipt is not accepted")
+    rows = receipt.get("normalized_observations")
+    normalized_gateway_evidence(rows)
+    if {row["case"] for row in rows} != r3_normalized_names():
+        raise Stop("Incomplete R3 normalized-header cases")
+    invalid_labels = ("duplicate identical invalid", "duplicate distinct invalid",
+                      "mixed-case duplicate invalid", "HTTP2 duplicate invalid")
+    if any(row["outcome"] == "normalized-valid" and row["case"].endswith(invalid_labels)
+           for row in rows):
+        raise Stop("Invalid-only normalized credential accepted")
+    return path
+
+
+def php_gateway_gate(service):
+    gateway = php_gateway_baseline(service)
+    r3 = php_gateway_r3_receipt(service.site)
+    if r3.exists() or r3.is_symlink():
+        r3_receipt_evidence(service)
+        if digest(gateway) != PHP_GATEWAY_R3_SHA256:
+            raise Stop("PHP gateway R3 source changed")
+        version = 3
+    else:
+        if digest(gateway) != PHP_GATEWAY_R2_SHA256:
+            raise Stop("PHP gateway R2 source changed; unverified R3 is not accepted")
+        version = 2
+    print(f"[PASS] PHP gateway R{version} receipt, configuration and credential isolation verified")
+    return version
+
+
+def managed_environment(service):
+    env = private_text(CONFIG / (service.site + ".env"))
+    values = {}
+    for line in env.splitlines():
+        if not line:
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or name in values or environment_line(name, value) != line:
+            raise Stop("Invalid managed environment")
+        values[name] = value
+    return values
+
+
+def passkey_flag(service):
+    if getattr(service, "site", None) != BRIDGE_SITE:
+        return False
+    value = managed_environment(service).get("CR_PASSKEYS_ENABLED", "0")
+    if value not in ("0", "1"):
+        raise Stop("CR_PASSKEYS_ENABLED must be 0 or 1")
+    return value == "1"
+
+
+def require_passkey_release(service, commit):
+    if not passkey_flag(service):
+        return
+    if php_gateway_gate(service) != 3:
+        raise Stop("Passkeys require verified R3 ingress")
+    verify_bridge_release(service, commit)
+
+
+def verify_bridge_release(service, commit):
+    bridge_scope(service)
+    target = service.verify(commit)
+    try:
+        for name, expected in (("r2.php", PHP_GATEWAY_R2_SHA256), ("r3.php", PHP_GATEWAY_R3_SHA256)):
+            artifact = trusted(target / "deploy/php-gateway" / name)
+            if digest(artifact) != expected:
+                raise Stop("Bridge gateway artifact mismatch")
+        trusted(target / "dist/src/console/passkeys.js")
+    except OSError as error:
+        raise Stop("Release is not Passkey-compatible") from error
+    return target
+
+
+def require_bridge_maintenance(service):
+    bridge_scope(service)
+    service.installed_unit()
+    current = service.current_commit()
+    if not current or current != service.state.get("published") or service.state.get("phase") == "switching":
+        raise Stop("Resolve application release state before gateway maintenance")
+    if (run(["systemctl", "show", service.unit, "-p", "ActiveState", "--value"], capture=True) != "inactive"
+            or run(["systemctl", "show", service.unit, "-p", "UnitFileState", "--value"], capture=True) != "disabled"
+            or service.listeners()):
+        raise Stop("Gateway maintenance requires stopped, disabled service and free listener")
+    return current
+
+
+def set_passkey_mode(service, value):
+    if value not in ("0", "1"):
+        raise Stop("Specify passkeys-mode 0 or 1")
+    current = require_bridge_maintenance(service)
+    values = managed_environment(service)
+    if value == "1":
+        wizard_gate(service)
+        if php_gateway_gate(service) != 3:
+            raise Stop("Passkeys require verified R3 ingress")
+        verify_bridge_release(service, current)
+    values["CR_PASSKEYS_ENABLED"] = value
+    atomic(CONFIG / (service.site + ".env"), "\n".join(environment_line(k, v) for k, v in values.items()) + "\n")
+    print("[PASS] Passkey flag saved; service remains stopped")
+
+
+R3_POST_LIMITS = {
+    "/api/passkeys/login/options": 2048,
+    "/api/passkeys/login/verify": 32768,
+    "/api/passkeys/register/options": 2048,
+    "/api/passkeys/register/verify": 32768,
+    "/api/passkeys/revoke": 2048,
+    "/api/passkeys/step-up/options": 2048,
+    "/api/passkeys/step-up/verify": 32768,
+}
+
+
+def r3_passkey_matrix(check):
+    # Fixture values only. The live Node process is stopped during this matrix.
+    cookie = "Cookie: __Host-cr_console=" + "c" * 64
+    write = ("Content-Type: application/json", "Origin: https://" + BRIDGE_DOMAIN, "X-CR-Console: 1")
+    session = write + (cookie,)
+    body = b'{"lab":true}'
+    check("Passkey list", path="/api/passkeys", headers=(cookie,))
+    check("Passkey list without session", path="/api/passkeys", status=(401,))
+    check("Passkey list HEAD", path="/api/passkeys", method="HEAD", status=(403,), upstream=False)
+    check("Passkey list query", path="/api/passkeys?x=1", headers=(cookie,), status=(403,), upstream=False)
+    check("Passkey list POST", path="/api/passkeys", method="POST", headers=session, body=body, status=(404,), upstream=False)
+    for path, limit in R3_POST_LIMITS.items():
+        name = "Passkey " + path
+        check(name + " POST", path=path, method="POST", headers=session, body=body)
+        check(name + " session boundary", path=path, method="POST", headers=write, body=body,
+              status=(200,) if path.startswith("/api/passkeys/login/") else (401,))
+        check(name + " body boundary", path=path, method="POST", headers=session, body=b"x" * limit,
+              verify=lambda h, d, n=limit: d.get("body_length") == n)
+        check(name + " body overflow", path=path, method="POST", headers=session, body=b"x" * (limit + 1),
+              status=(413,), upstream=False)
+        check(name + " query", path=path + "?x=1", method="POST", headers=session, body=body,
+              status=(403,), upstream=False)
+        check(name + " GET denied", path=path, headers=(cookie,), status=(404,), upstream=False)
+    path = "/api/passkeys/login/options"
+    check("Passkey wrong Origin", path=path, method="POST", headers=(write[0], "Origin: https://evil.test", write[2]), body=body, status=(403,))
+    check("Passkey missing CSRF", path=path, method="POST", headers=write[:2], body=body, status=(403,))
+    check("Passkey cross-site", path=path, method="POST", headers=write+("Sec-Fetch-Site: cross-site",), body=body, status=(403,))
+    check("Passkey wrong media", path=path, method="POST", headers=("Content-Type: text/plain", *write[1:]), body=body, status=(415,), upstream=False)
+    check("Passkey unknown route", path="/api/passkeys/unknown", method="POST", headers=session, body=body, status=(404,), upstream=False)
+    check("Passkey HTTP2 login cookie", path="/api/passkeys/login/verify", method="POST", headers=write, body=body, http2=True,
+          verify=lambda h,d: h["set-cookie"] == ["__Host-cr_console="+"c"*64+"; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=28800"])
+    path = "/api/zalo/webhook-management"
+    good = {"action":"status","confirm":"STATUS","proof":"d"*64}
+    encode = lambda value: json.dumps(value, separators=(",", ":")).encode()
+    check("Passkey management proof", path=path, method="POST", headers=session, body=encode(good))
+    check("Passkey management wrong proof", path=path, method="POST", headers=session, body=encode({**good,"proof":"f"*64}), status=(403,))
+    check("Passkey management mixed authority", path=path, method="POST", headers=session+("X-CR-Zalo-Admin-Key: "+"b"*64,), body=encode(good), status=(403,))
+    check("Passkey management without session", path=path, method="POST", headers=write, body=encode(good), status=(401,))
+    check("Passkey management malformed proof", path=path, method="POST", headers=session, body=encode({**good,"proof":"bad"}), status=(403,), upstream=False)
+    check("Passkey management extra field", path=path, method="POST", headers=session, body=encode({**good,"extra":True}), status=(403,), upstream=False)
+
+
+def r3_case_names():
+    cases = []
+    r3_passkey_matrix(lambda name, **kwargs: cases.append(name))
+    return cases
+
+
+def r3_normalized_names():
+    names = ("duplicate identical valid", "duplicate identical invalid", "duplicate distinct invalid",
+             "same-case valid then invalid", "same-case invalid then valid",
+             "mixed-case valid then invalid", "mixed-case invalid then valid", "mixed-case duplicate invalid",
+             "HTTP2 duplicate valid", "HTTP2 duplicate invalid", "HTTP2 conflicting duplicate")
+    return {prefix + " " + name for prefix in ("Webhook", "Admin") for name in names}
+
+
+def legacy_gateway_health():
+    result = {}
+    for domain in ("corewoo.crinfinity.com", "ohokafc.crinfinity.com",
+                   "qrorder-central.crinfinity.com", "qrorder-store.crinfinity.com"):
+        status = run(["curl", "--noproxy", "*", "-sS", "--max-time", "12", "-o", "/dev/null",
+                      "-w", "%{http_code}", "https://" + domain], timeout=15, capture=True)
+        result[domain] = status
+        print("[HEALTH]", domain, status, flush=True)
+    if any(status != "200" for status in result.values()):
+        raise Stop("Legacy website baseline unhealthy")
+    return result
+
+
+def qualify_gateway_r3(service):
+    # Do not start the actual app or access the database while qualifying ingress.
+    if not re.search(r"(?m)^Features:.*\bHTTP2\b", run(["curl", "--version"], capture=True)):
+        raise Stop("HTTP/2 client required for R2/R3 matrix")
+    key = private_text(CONFIG / (service.site + ".credentials") / "proxy-key").strip()
+    if not match(DIGEST, key):
+        raise Stop("Invalid existing proxy credential")
+    nonce = secrets.token_hex(16)
+    proc = subprocess.Popen(["sudo", "-u", service.c["service_user"], "--", "/usr/bin/python3", "-B",
+                             str(P(__file__).resolve()), "_gateway-r3-probe", nonce],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, start_new_session=True, cwd="/")
+    try:
+        proc.stdin.write(key + "\n")
+        proc.stdin.close()
+        if not select.select([proc.stdout], [], [], 10)[0] or proc.stdout.readline().strip() != "READY":
+            raise Stop("Temporary R3 probe failed to start")
+        return gateway_r3_matrix(key, nonce)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+        proc.stdout.close()
+
+
+def restore_gateway_r2(service, commit):
+    require_bridge_maintenance(service)
+    if passkey_flag(service):
+        raise Stop("Disable Passkeys before restoring R2")
+    if commit not in (service.state.get("prepared"), service.state.get("published"), service.state.get("previous")):
+        raise Stop("Use a recorded compatible release")
+    target = verify_bridge_release(service, commit)
+    gateway = php_gateway_baseline(service)
+    r3 = php_gateway_r3_receipt(service.site)
+    if digest(gateway) not in (PHP_GATEWAY_R2_SHA256, PHP_GATEWAY_R3_SHA256):
+        raise Stop("Unknown installed gateway bytes; recovery held")
+    if r3.exists() or r3.is_symlink():
+        r3_receipt_evidence(service)
+    source = target / "deploy/php-gateway/r2.php"
+    # A known interrupted replacement is recoverable without fabricating a receipt.
+    atomic(gateway, source.read_text(), 0o644)
+    if digest(gateway) != PHP_GATEWAY_R2_SHA256:
+        raise Stop("Restored R2 source mismatch")
+    if r3.exists():
+        # Preserve accepted R3 evidence outside the active receipt path.
+        retired = r3.with_name(r3.name + ".retired-" + secrets.token_hex(8))
+        os.replace(r3, retired)
+    wizard_gate(service)
+    print("[PASS] Original R2 restored; service remains stopped")
+
+
+def migrate_gateway_r3(service, commit):
+    require_bridge_maintenance(service)
+    if passkey_flag(service):
+        raise Stop("Passkeys must be off during gateway maintenance")
+    if commit != BRIDGE_RELEASE or service.state.get("prepared") != commit:
+        raise Stop("Prepare the approved Bridge release before R3 migration")
+    target = verify_bridge_release(service, commit)
+    wizard_gate(service)
+    if php_gateway_gate(service) == 3:
+        print("[PASS] Verified R3 already installed")
+        return
+    gateway = php_gateway_baseline(service)
+    prior = digest(trusted(php_gateway_receipt(service.site), private=True))
+    r3 = php_gateway_r3_receipt(service.site)
+    baseline = legacy_gateway_health()
+    if digest(gateway) != PHP_GATEWAY_R2_SHA256 or r3.exists() or r3.is_symlink():
+        raise Stop("Gateway changed before replacement")
+    try:
+        atomic(gateway, (target / "deploy/php-gateway/r3.php").read_text(), 0o644)
+        if digest(gateway) != PHP_GATEWAY_R3_SHA256:
+            raise Stop("R3 source mismatch")
+        count, observations = qualify_gateway_r3(service)
+        if count != 81 + len(r3_case_names()):
+            raise Stop("Incomplete R3 qualification")
+        normalized_gateway_evidence(observations)
+        if {row["case"] for row in observations} != r3_normalized_names():
+            raise Stop("Incomplete normalized cases")
+        invalid_labels = ("duplicate identical invalid", "duplicate distinct invalid",
+                          "mixed-case duplicate invalid", "HTTP2 duplicate invalid")
+        if any(row["outcome"] == "normalized-valid" and row["case"].endswith(invalid_labels)
+               for row in observations):
+            raise Stop("Invalid-only normalized credential accepted")
+        require_bridge_maintenance(service)
+        php_gateway_baseline(service)
+        if (digest(gateway) != PHP_GATEWAY_R3_SHA256
+                or digest(trusted(php_gateway_receipt(service.site), private=True)) != prior
+                or r3.exists() or r3.is_symlink() or legacy_gateway_health() != baseline):
+            raise Stop("Gateway or legacy health changed")
+        receipt = {"schema":1, "kind":"php-gateway-r3", "phase":"verified",
+                   "domain":BRIDGE_DOMAIN, "port":3792, "contract":"normalized-header-v3",
+                   "gateway_sha256":PHP_GATEWAY_R3_SHA256, "r2_receipt_sha256":prior,
+                   "legacy_checks":81, "checks":count, "passkey_cases":sorted(r3_case_names()),
+                   "normalized_observations":observations}
+        atomic(r3, json.dumps(receipt, indent=2) + "\n")
+        wizard_gate(service)
+        print("[PASS] Verified R3 retained; application and Passkey flag unchanged")
+    except BaseException:
+        # Never overwrite unknown bytes or drifted receipt/config. Interrupted
+        # processes leave an unaccepted R3; the explicit restore command is safe
+        # only with the same verified artifacts and stopped service.
+        try:
+            if digest(trusted(php_gateway_receipt(service.site), private=True)) != prior:
+                raise Stop("Original receipt changed")
+            restore_gateway_r2(service, commit)
+        except (Stop, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            print("[FAIL] R3 recovery held; inspect unchanged private receipts", file=sys.stderr)
+        raise
+
+
+def gateway_r3_probe(args):
+    """Temporary isolated backend; never reads the business DB or provider tokens."""
+    import hmac
+    import json
+    import os
+    import secrets
+    import sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    if os.geteuid() == 0 or len(args) != 1:
+        raise Stop("R3 probe must run as non-root")
+    key = sys.stdin.readline(80).strip()
+    nonce = args[0]
+    if not match(DIGEST, key) or not match(r"[a-f0-9]{32}", nonce):
+        raise Stop("Invalid R3 probe inputs")
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def handle_request(self):
+            headers = self.headers
+            values = headers.get_all('X-CR-Proxy-Key') or []
+            valid = (headers.get_all('Host') == ['bot.crinfinity.com'] and
+                     headers.get_all('X-Forwarded-Proto') == ['https'] and
+                     not headers.get_all('X-Forwarded-Scheme') and len(values) == 1 and
+                     hmac.compare_digest(values[0], key))
+            code = 200 if valid else 418
+            body = b''
+            if self.command == 'POST':
+                n = int(headers.get('Content-Length', '0'))
+                if n < 0 or n > 143360:
+                    code = 413
+                else:
+                    body = self.rfile.read(n)
+                if self.path == '/webhooks/zalo' and headers.get_all('X-Bot-Api-Secret-Token') != ['a'*64]:
+                    code = 403
+                if self.path == '/api/zalo/webhook-management':
+                    try:
+                        command = json.loads(body)
+                    except ValueError:
+                        command = {}
+                    proof_path = isinstance(command, dict) and 'proof' in command
+                    if proof_path:
+                        if headers.get_all('X-CR-Zalo-Admin-Key'):
+                            code = 403
+                        elif headers.get_all('Cookie') != ['__Host-cr_console='+'c'*64]:
+                            code = 401
+                        elif command != {'action':'status','confirm':'STATUS','proof':'d'*64}:
+                            code = 403
+                    elif headers.get_all('X-CR-Zalo-Admin-Key') != ['b'*64]:
+                        code = 403
+                    elif headers.get_all('Cookie') != ['__Host-cr_console='+'c'*64]:
+                        code = 401
+                if self.path.startswith('/api/') and (headers.get_all('Origin') != ['https://bot.crinfinity.com'] or headers.get_all('X-CR-Console') != ['1']):
+                    code = 403
+            if (self.path == '/api/overview' or
+                    (self.path.startswith('/api/passkeys') and self.path not in
+                     ('/api/passkeys/login/options','/api/passkeys/login/verify'))):
+                if headers.get_all('Cookie') != ['__Host-cr_console='+'c'*64]:
+                    code = 401
+            if self.path.startswith('/api/') and headers.get('Sec-Fetch-Site') == 'cross-site':
+                code = 403
+            if self.path == '/api/records?limit=10':
+                pass
+            elif self.path.startswith('/api/records'):
+                code = 400
+            payload = json.dumps({'lab': nonce, 'fresh': secrets.token_hex(8), 'path': self.path, 'method': self.command,
+                                  'body_ok': body == b'{"lab":true}', 'body_length': len(body)}).encode()
+            self.send_response(code)
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Security-Policy', "default-src 'self'")
+            self.send_header('Strict-Transport-Security', 'max-age=31536000')
+            if self.path in ('/api/login','/api/passkeys/login/verify') and code == 200:
+                self.send_header('Set-Cookie', '__Host-cr_console='+'c'*64+'; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=28800')
+            if self.path == '/api/logout' and code == 200:
+                self.send_header('Set-Cookie', '__Host-cr_console=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0')
+            if self.path == '/sw.js':
+                self.send_header('Service-Worker-Allowed', '/')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(payload)
+        do_GET = do_POST = do_HEAD = handle_request
+    class Server(HTTPServer):
+        def get_request(self):
+            sock, address = super().get_request()
+            sock.settimeout(4)
+            return sock, address
+    with Server(('127.0.0.1', 3792), Handler) as server:
+        print('READY', flush=True)
+        server.timeout = 1
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            server.handle_request()
+
+
+def gateway_r3_matrix(key, nonce):
+    # Original R2 81-case matrix, followed by the additional R3 cases.
+    DOMAIN = BRIDGE_DOMAIN
+    def command(args, **kwargs):
+        return subprocess.run(list(map(str, args)), check=False, **kwargs)
+    failures=[]; count=0; fresh=set(); normalized=[]
+    def check(name,scheme='https',path='/',headers=(),method='GET',body=None,status=(200,),upstream=True,verify=None,auth_case=None,http2=False):
+        nonlocal count
+        count+=1
+        port=443 if scheme=='https' else 80
+        argv=['curl','--noproxy','*','--http2' if http2 else '--http1.1','--silent','--show-error','--max-time','12','--max-filesize','1048576','--include','--resolve',f'{DOMAIN}:{port}:127.0.0.1','--path-as-is']
+        if method=='HEAD': argv+=['--head']
+        if body is not None: argv+=['--data-binary','@-']
+        elif method=='POST': argv+=['-X','POST']
+        for h in headers: argv+=['-H',h]
+        argv+=[scheme+'://'+DOMAIN+path]
+        try:
+            proc=command(argv,input=body,capture_output=True,timeout=15)
+            raw=proc.stdout
+            head,_,payload=raw.partition(b'\r\n\r\n')
+            # No Expect handshake for normal fixtures; skip interim 100 if any.
+            while head.startswith(b'HTTP/1.1 100') and b'\r\n\r\n' in payload:
+                head,_,payload=payload.partition(b'\r\n\r\n')
+            found=re.match(rb'HTTP/(?:1\.[01]|2) (\d{3})',head)
+            code=int(found.group(1)) if found else 0
+            hm=collections.defaultdict(list)
+            for line in head.split(b'\r\n')[1:]:
+                if b':' in line:
+                    n,v=line.split(b':',1);hm[n.decode('ascii','ignore').lower()].append(v.decode('ascii','ignore').strip())
+            try: data=json.loads(payload)
+            except (ValueError,UnicodeError): data={}
+            hit=isinstance(data,dict) and data.get('lab')==nonce
+            if method=='HEAD' and upstream: hit='content-security-policy' in hm
+            transport_ok=proc.returncode==0 and key.encode() not in raw
+            if http2:
+                transport_ok=transport_ok and head.startswith(b'HTTP/2 ')
+            outcome=''
+            if auth_case is not None:
+                # 200 is allowed only for a test that actually supplies the valid
+                # fixture credential, and ONLY if the independent probe confirms
+                # one exact authenticated value. Invalid-only cases never allow 200.
+                accepted=auth_case=='valid-present' and code==200 and hit
+                rejected=code in (400,403)
+                ok=transport_ok and (accepted or rejected)
+                outcome='normalized-valid' if accepted else ('upstream-rejected' if hit else 'edge-rejected') if rejected else 'unexpected'
+            else:
+                ok=transport_ok and code in status and hit==upstream
+            if hit and method!='HEAD' and isinstance(data,dict):
+                ok=ok and data.get('path')==path and data.get('method')==method and data.get('fresh') not in fresh
+                fresh.add(data.get('fresh'))
+                if body==b'{"lab":true}': ok=ok and data.get('body_ok') is True
+            if hit: ok=ok and bool(hm['cache-control']) and all(v.lower()=='no-store' for v in hm['cache-control'])
+            if verify: ok=ok and verify(hm,data)
+            suffix=f', normalized={outcome}' if auth_case is not None else ''
+            if auth_case is not None:
+                normalized.append({'case':name,'status':code,'upstream':hit,'outcome':outcome,'pass':bool(ok)})
+            print(f"[{'PASS' if ok else 'FAIL'}] {name}: HTTP {code}, upstream={hit}{suffix}",flush=True)
+            if not ok: failures.append(name)
+        except (OSError,subprocess.TimeoutExpired,TypeError,ValueError):
+            print('[FAIL] '+name+': transport/response error',flush=True);failures.append(name)
+        time.sleep(0.3)
+    redirect=lambda h,d: h['location']==['https://'+DOMAIN+'/']
+    check('HTTPS root')
+    check('HTTPS forged key/scheme',headers=('X-CR-Proxy-Key: fake','X-CR-Proxy-Key: another','X-Forwarded-Proto: http','X-Forwarded-Scheme: https'))
+    check('HTTPS duplicate forwarded proto',headers=('X-Forwarded-Proto: http','X-Forwarded-Proto: https'))
+    check('HTTPS HEAD',method='HEAD')
+    check('HTTPS fresh root')
+    check('Query preservation',path='/api/records?limit=10')
+    check('Static asset route',path='/assets/index-lab.js')
+    check('Service worker header',path='/sw.js',verify=lambda h,d: h['service-worker-allowed']==['/'])
+    write=('Content-Type: application/json','Origin: https://'+DOMAIN,'X-CR-Console: 1')
+    body=b'{"lab":true}'
+    check('Login JSON and secure cookie',path='/api/login',headers=write,method='POST',body=body,verify=lambda h,d: h['set-cookie']==['__Host-cr_console='+'c'*64+'; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=28800'])
+    check('Session cookie forwarded',path='/api/overview',headers=('Cookie: __Host-cr_console='+'c'*64,))
+    check('Unauthenticated API status',path='/api/overview',status=(401,))
+    check('Logout cookie',path='/api/logout',headers=write,method='POST',body=body,verify=lambda h,d: h['set-cookie']==['__Host-cr_console=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0'])
+    check('Cross-origin CSRF rejected',path='/api/login',headers=('Content-Type: application/json','Origin: https://evil.test','X-CR-Console: 1'),method='POST',body=body,status=(403,))
+    check('Sec-Fetch-Site forwarded',path='/api/session',headers=('Sec-Fetch-Site: cross-site',),status=(403,))
+    webhook=('Content-Type: application/json','X-Bot-Api-Secret-Token: '+'a'*64)
+    check('Webhook JSON',path='/webhooks/zalo',headers=webhook,method='POST',body=body)
+    check('Webhook wrong secret',path='/webhooks/zalo',headers=('Content-Type: application/json','X-Bot-Api-Secret-Token: '+'d'*64),method='POST',body=body,status=(403,))
+    def credential_matrix(label,path,base,header,valid):
+        good=valid*64; bad='d'*64; other='e'*64
+        def run_case(name,fields,auth_case=None,status=(403,),upstream=False,http2=False):
+            check(label+' '+name,path=path,headers=base+tuple(fields),method='POST',body=body,
+                  status=status,upstream=upstream,auth_case=auth_case,http2=http2)
+        run_case('missing credential',())
+        run_case('malformed credential',(header+': invalid',))
+        run_case('merged identical',(header+': '+good+', '+good,))
+        run_case('merged conflicting',(header+': '+good+', '+bad,))
+        run_case('duplicate identical valid',(header+': '+good,header+': '+good),'valid-present')
+        run_case('duplicate identical invalid',(header+': '+bad,header+': '+bad),'invalid-only')
+        run_case('duplicate distinct invalid',(header+': '+bad,header+': '+other),'invalid-only')
+        run_case('same-case valid then invalid',(header+': '+good,header+': '+bad),'valid-present')
+        run_case('same-case invalid then valid',(header+': '+bad,header+': '+good),'valid-present')
+        run_case('mixed-case valid then invalid',(header+': '+good,header.lower()+': '+bad),'valid-present')
+        run_case('mixed-case invalid then valid',(header+': '+bad,header.lower()+': '+good),'valid-present')
+        run_case('mixed-case duplicate invalid',(header+': '+bad,header.lower()+': '+other),'invalid-only')
+        run_case('HTTP2 valid',(header+': '+good,),status=(200,),upstream=True,http2=True)
+        run_case('HTTP2 wrong',(header+': '+bad,),status=(403,),upstream=True,http2=True)
+        run_case('HTTP2 duplicate valid',(header+': '+good,header+': '+good),'valid-present',http2=True)
+        run_case('HTTP2 duplicate invalid',(header+': '+bad,header+': '+other),'invalid-only',http2=True)
+        run_case('HTTP2 conflicting duplicate',(header+': '+good,header+': '+bad),'valid-present',http2=True)
+    credential_matrix('Webhook','/webhooks/zalo',('Content-Type: application/json',),'X-Bot-Api-Secret-Token','a')
+    check('Webhook query rejected',path='/webhooks/zalo?x=1',headers=webhook,method='POST',body=body,status=(403,),upstream=False)
+    check('Webhook body limit',path='/webhooks/zalo',headers=webhook,method='POST',body=b'x'*32769,status=(413,),upstream=False)
+    check('Webhook media type',path='/webhooks/zalo',headers=('Content-Type: text/plain','X-Bot-Api-Secret-Token: '+'a'*64),method='POST',body=body,status=(415,),upstream=False)
+    admin_base=write+('Cookie: __Host-cr_console='+'c'*64,)
+    admin_header=('X-CR-Zalo-Admin-Key: '+'b'*64,)
+    check('Admin header',path='/api/zalo/webhook-management',headers=admin_base+admin_header,method='POST',body=body)
+    check('Admin without session',path='/api/zalo/webhook-management',headers=write+admin_header,method='POST',body=body,status=(401,))
+    check('Admin invalid Origin',path='/api/zalo/webhook-management',headers=('Content-Type: application/json','Origin: https://evil.test','X-CR-Console: 1',admin_base[-1])+admin_header,method='POST',body=body,status=(403,))
+    check('Admin without CSRF',path='/api/zalo/webhook-management',headers=(write[0],write[1],admin_base[-1])+admin_header,method='POST',body=body,status=(403,))
+    credential_matrix('Admin','/api/zalo/webhook-management',admin_base,'X-CR-Zalo-Admin-Key','b')
+    check('Large configuration payload',path='/api/zalo/configuration',headers=write,method='POST',body=b'{"lab":"'+b'x'*99990+b'"}',verify=lambda h,d:d.get('body_length')==100000)
+    check('HTTP normal redirect',scheme='http',status=(301,),upstream=False,verify=redirect)
+    check('HTTP fake key redirect',scheme='http',headers=('X-CR-Proxy-Key: fake',),status=(301,),upstream=False,verify=redirect)
+    for hdr in ('X-Forwarded-Proto: https','X-Forwarded-Scheme: https','x-forwarded-proto: HTTPS','X-Forwarded-Proto: http'):
+        check('HTTP forged '+hdr.split(':')[0]+' '+hdr.split(': ')[1],scheme='http',headers=(hdr,),status=(403,),upstream=False)
+    check('HTTP duplicate proto',scheme='http',headers=('X-Forwarded-Proto: http','X-Forwarded-Proto: https'),status=(403,),upstream=False)
+    check('HTTP forged POST',scheme='http',path='/webhooks/zalo',headers=webhook+('X-Forwarded-Proto: https',),method='POST',body=body,status=(403,),upstream=False)
+    for i,path in enumerate(sensitive_probe_paths(nonce),1): check('Sensitive-file '+str(i),path=path,status=(403,),upstream=False)
+    for scheme in ('http','https'): check('ACME '+scheme,scheme=scheme,path='/.well-known/acme-challenge/'+nonce,status=(403,404),upstream=False)
+    check('Direct PHP entry denied',path='/cr-bridge-gateway.php',status=(404,),upstream=False)
+    check('Unknown route denied',path='/unexpected',status=(404,),upstream=False)
+    check('Secret path denied',path='/.cr-bridge-php-gateway/proxy-key',status=(404,),upstream=False)
+    if count != 81:
+        raise Stop('Unexpected R2 matrix coverage')
+    r3_passkey_matrix(check)
+    if count != 81 + len(r3_case_names()):
+        raise Stop('Unexpected R3 matrix coverage')
+    print(f'[MATRIX] {count-len(failures)}/{count} passed',flush=True)
+    if failures: raise Stop('Runtime failures: '+', '.join(failures))
+    print('[NORMALIZED] valid-present accepted='+str(sum(x['outcome']=='normalized-valid' for x in normalized))+'; rejected='+str(sum(x['outcome'].endswith('-rejected') for x in normalized)),flush=True)
+    return count, normalized
 
 
 def wizard_gate(service):
     """Only wizard-created services have the new setup gate; legacy CLI remains compatible."""
     draft_path = CONFIG / (".setup-" + service.site + ".json")
     if not draft_path.exists() and not draft_path.is_symlink():
-        if has_php_gateway(service.site):
+        if has_php_gateway(service.site) or passkey_flag(service):
             raise Stop("PHP gateway requires its original wizard draft")
         return
     draft = load(trusted(draft_path, private=True))
@@ -778,22 +1347,18 @@ def wizard_gate(service):
         if (draft["accounts"].get(account.pw_name) != [account.pw_uid, account.pw_gid]
                 or os.getgrouplist(account.pw_name, account.pw_gid) != [account.pw_gid]):
             raise Stop("Wizard account identity or group changed")
-    env = private_text(CONFIG / (service.site + ".env"))
-    seen = set()
-    for line in env.splitlines():
-        if not line:
-            continue
-        name, sep, value = line.partition("=")
-        if not sep or name in seen or environment_line(name, value) != line:
-            raise Stop("Invalid managed environment")
-        seen.add(name)
+    managed_environment(service)
     directory(CONFIG / (service.site + ".credentials"), 0o700)
     for name in service.c["credentials"]:
         if not private_text(CONFIG / (service.site + ".credentials") / name).strip():
             raise Stop("Empty service credential")
     if has_php_gateway(service.site):
-        php_gateway_gate(service)
+        version = php_gateway_gate(service)
+        if passkey_flag(service) and version != 3:
+            raise Stop("Passkeys require verified R3 ingress")
         return
+    if passkey_flag(service):
+        raise Stop("Passkeys require verified R3 ingress")
     if service.c["https_health"]:
         receipt = load(trusted(CONFIG / (".proxy-" + service.site + ".json"), private=True))
         if receipt.get("phase") != "verified":
@@ -1429,13 +1994,16 @@ def setup_wizard(target):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "_gateway-r3-probe":
+        gateway_r3_probe(sys.argv[2:])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "_probe":
         probe_main(sys.argv[2:])
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["list", "runtime-list", "runtime-install", "configure",
                         "wizard", "prepare", "publish", "rollback", "recover", "status", "health", "start", "stop",
-                        "restart", "enable", "disable", "logs"])
+                        "restart", "enable", "disable", "logs", "gateway-r3", "gateway-r3-restore", "passkeys-mode"])
     parser.add_argument("target", nargs="?")
     parser.add_argument("value", nargs="?")
     args = parser.parse_args()
