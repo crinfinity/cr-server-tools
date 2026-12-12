@@ -12,7 +12,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib/cr-web"))
 import service as m
 from project import Stop, atomic
-from service_policy import domain_name, environment_line, vhost_mapping, vhost_throttle, proxy_config, top_blocks
+from service_policy import (domain_name, environment_line, vhost_mapping, vhost_throttle,
+                            proxy_config, top_blocks, SENSITIVE_FILE_DENIAL_BLOCK)
 
 DOMAIN = "app.example.com"
 KEY = "a" * 64
@@ -43,6 +44,39 @@ context /.well-known/acme-challenge {
 }
 module cache {
   enableCache 1
+}
+"""
+
+
+# Derived from the owner-observed OLS 1.9.3 CyberPanel VHost; identifiers anonymized.
+CYBERPANEL_REWRITE = r"""rewrite  {
+  enable                  1
+  autoLoadHtaccess        1
+  rules                   <<<END_rules
+# BEGIN CyberPanel sensitive-file denials
+RewriteRule (^|/)\.env - [F,L]
+RewriteRule (^|/)\.git(/|$) - [F,L]
+RewriteRule (^|/)\.htpasswd$ - [F,L]
+RewriteRule (^|/)\.user\.ini$ - [F,L]
+RewriteRule (^|/)\.htaccess$ - [F,L]
+# END CyberPanel sensitive-file denials
+  END_rules
+}
+"""
+CYBERPANEL_VHOST = VHOST.replace(
+    "rewrite {\n  enable 1\n  autoLoadHtaccess 1\n}\n", CYBERPANEL_REWRITE
+) + """scripthandler  {
+  add                     lsapi:fixture php
+}
+extprocessor fixture {
+  type                    lsapi
+  address                 UDS://tmp/lshttpd/fixture.sock
+}
+vhssl  {
+  keyFile                 /etc/letsencrypt/live/app.example.com/privkey.pem
+  certFile                /etc/letsencrypt/live/app.example.com/fullchain.pem
+  certChain               1
+  sslProtocol             24
 }
 """
 
@@ -113,6 +147,51 @@ class Policy(unittest.TestCase):
                 proxy_config(VHOST, DOMAIN, 3792, header, KEY)
         with self.assertRaises(Stop):
             proxy_config(VHOST, DOMAIN, 3792, "X-CR-Proxy-Key", "bad")
+
+    def test_cyberpanel_sensitive_denials_preserved_before_redirect(self):
+        result = proxy_config(CYBERPANEL_VHOST, DOMAIN, 3792, "X-CR-Proxy-Key", KEY)
+        self.assertEqual(result.count(SENSITIVE_FILE_DENIAL_BLOCK), 1)
+        self.assertLess(result.index(SENSITIVE_FILE_DENIAL_BLOCK), result.index("RewriteCond %{HTTPS}"))
+        self.assertNotIn("END_rules", result)
+        self.assertNotIn("autoLoadHtaccess        1", result)
+        self.assertIn("context /.well-known/acme-challenge", result)
+        self.assertIn("  rewrite {\n    enable 0\n  }", result)
+        self.assertIn("extprocessor fixture", result)
+        self.assertEqual(result.split("vhssl  {")[1].split("# BEGIN CR-WEB NODE PROXY")[0].strip(),
+                         CYBERPANEL_VHOST.split("vhssl  {")[1].strip())
+        self.assertNotIn(SENSITIVE_FILE_DENIAL_BLOCK,
+                         proxy_config(VHOST, DOMAIN, 3792, "X-CR-Proxy-Key", KEY))
+
+    def test_cyberpanel_rejects_modified_partial_or_extra_rules(self):
+        for original in (
+            CYBERPANEL_VHOST.replace("[F,L]", "[L]", 1),
+            CYBERPANEL_VHOST.replace(r"RewriteRule (^|/)\.env - [F,L]" + "\n", ""),
+            CYBERPANEL_VHOST.replace("# END CyberPanel", "RewriteRule ^ /unsafe\n# END CyberPanel"),
+            CYBERPANEL_VHOST.replace("  END_rules", "  END_rules\n  rules <<<X\n"
+                                    + SENSITIVE_FILE_DENIAL_BLOCK + "\nX"),
+            CYBERPANEL_VHOST.replace("  END_rules", "  END_rules\n  RewriteRule ^ /unsafe"),
+            CYBERPANEL_VHOST.replace("  END_rules", "  WRONG_rules"),
+        ):
+            with self.subTest(original=original), self.assertRaises(Stop):
+                proxy_config(original, DOMAIN, 3792, "X-CR-Proxy-Key", KEY)
+
+    def test_sensitive_denial_probe_distinguishes_backend_and_checks_all_paths(self):
+        nonce = "b" * 32
+        with patch.object(m.time, "sleep"):
+            with patch.object(m, "print", create=True):
+                from unittest.mock import Mock
+                probe = Mock(return_value="HTTP/1.1 403 Forbidden\n\nblocked")
+                m.qualify_sensitive_denials(probe, nonce, KEY)
+                paths = [c.args[2] for c in probe.call_args_list]
+                self.assertEqual(len(set(paths)), 10)
+                for name in (".env", ".git/config", ".htpasswd", ".user.ini", ".htaccess"):
+                    self.assertIn("/" + name, paths)
+                    self.assertIn("/" + nonce + "/" + name, paths)
+                for response in ("HTTP/1.1 418 I'm a teapot\n\nrejected",
+                                 "HTTP/1.1 200 OK\n\nallowed",
+                                 "HTTP/1.1 403 Forbidden\n\n" + KEY):
+                    with self.subTest(response=response), self.assertRaises(Stop):
+                        m.qualify_sensitive_denials(Mock(return_value=response), nonce, KEY)
 
     def test_block_parser_handles_heredoc_braces(self):
         result = top_blocks("context / {\n  extraHeaders <<<END\nHeader set X-Test {a}\nEND\n}\n")

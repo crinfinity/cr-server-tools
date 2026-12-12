@@ -192,6 +192,45 @@ def top_blocks(value):
     return result
 
 
+SENSITIVE_FILE_DENIALS = (
+    "# BEGIN CyberPanel sensitive-file denials",
+    r"RewriteRule (^|/)\.env - [F,L]",
+    r"RewriteRule (^|/)\.git(/|$) - [F,L]",
+    r"RewriteRule (^|/)\.htpasswd$ - [F,L]",
+    r"RewriteRule (^|/)\.user\.ini$ - [F,L]",
+    r"RewriteRule (^|/)\.htaccess$ - [F,L]",
+    "# END CyberPanel sensitive-file denials",
+)
+SENSITIVE_FILE_DENIAL_BLOCK = "\n".join(SENSITIVE_FILE_DENIALS)
+
+
+def sensitive_probe_paths(nonce):
+    names = (".env", ".git/config", ".htpasswd", ".user.ini", ".htaccess")
+    return tuple(prefix + name for prefix in ("/", "/" + nonce + "/") for name in names)
+
+
+def retained_sensitive_denials(content):
+    """Accept only simple directives and the exact observed CyberPanel security block."""
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    found = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("#") or match(r"(?:enable|autoLoadHtaccess|logLevel)\s+\d+", line):
+            index += 1
+            continue
+        marker = re.fullmatch(r"rules\s+<<<([A-Za-z0-9_]+)", line)
+        end = index + len(SENSITIVE_FILE_DENIALS) + 1
+        if (not found and marker and end < len(lines)
+                and tuple(lines[index + 1:end]) == SENSITIVE_FILE_DENIALS
+                and lines[end] == marker.group(1)):
+            found = True
+            index = end + 1
+            continue
+        raise Stop("Existing custom rewrite rules; no automatic overwrite")
+    return found
+
+
 def proxy_config(original, domain, port, header, secret):
     """Conservative patch for a new dedicated CyberPanel website only."""
     if (not domain_name(domain) or type(port) is not int or not 1024 <= port <= 65535
@@ -207,6 +246,7 @@ def proxy_config(original, domain, port, header, secret):
     remove = []
     seen = set()
     acme = False
+    sensitive_denials = False
     for name, begin, end, content in blocks:
         key = " ".join(name.lower().split())
         if key.startswith("context "):
@@ -218,22 +258,20 @@ def proxy_config(original, domain, port, header, secret):
                 raise Stop("Duplicate virtual host block")
             seen.add(key)
             if key == "rewrite":
-                for line in content.splitlines():
-                    line = line.strip()
-                    if line and not line.startswith("#") and not match(r"(?:enable|autoLoadHtaccess|logLevel)\s+\d+", line):
-                        raise Stop("Existing custom rewrite rules; no automatic overwrite")
+                sensitive_denials = retained_sensitive_denials(content)
             remove.append((begin, end))
     body = original
     for begin, end in reversed(remove):
         body = body[:begin] + body[end:]
     if not acme:
         raise Stop("Expected existing CyberPanel ACME context; do not replace renewal path")
+    denials = SENSITIVE_FILE_DENIAL_BLOCK + "\n" if sensitive_denials else ""
     return body.rstrip() + "\n\n" + f"""# BEGIN CR-WEB NODE PROXY
 rewrite {{
   enable 1
   autoLoadHtaccess 0
   rules <<<CRWEB_RULES
-RewriteCond %{{HTTPS}} !=on
+{denials}RewriteCond %{{HTTPS}} !=on
 RewriteCond %{{REQUEST_URI}} !^/\\.well-known/acme-challenge/
 RewriteRule ^ https://{domain}%{{REQUEST_URI}} [R=301,L]
 CRWEB_RULES

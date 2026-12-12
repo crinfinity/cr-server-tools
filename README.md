@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Current stable version: **1.2.1** (offline qualification accepted on GitHub CI and Oracle ARM64; installed upgrade and first real Node application deployment pending)
+Release candidate: **1.2.2** (CyberPanel sensitive-file rewrite compatibility; qualification and release approval required). Stable v1.2.1 was installed on Oracle per owner evidence; first real Node application deployment remains pending.
 
 The primary command is:
 
@@ -899,6 +899,10 @@ The original commands above remain available. `cr-web` now opens the website das
 ## 1.2 Node service workflow
 
 See [docs-workflow-1.2.md](docs-workflow-1.2.md) for isolated Node versions, dedicated users, private release receipts, guarded publish/rollback, systemd health and manual HTTPS proxy qualification. Existing WordPress workflows are unchanged. The `cr-web service` commands and Application Services menu are opt-in. See [1.2.0 acceptance evidence](docs-acceptance-1.2.0.md) for the completed Oracle tool upgrade; first actual Node application deployment remains pending.
+
+## 1.2.2 CyberPanel compatibility hotfix
+
+Recognizes the exact observed CyberPanel sensitive-file denial block and retains it before the generated HTTPS redirect. Unknown custom rewrites remain blocked. Resume existing unpublished setup by its original ID after the pinned update; retain existing environment and credentials. Actual OLS proxy qualification remains required.
 
 ## 1.2.1 Node Service Setup Wizard
 

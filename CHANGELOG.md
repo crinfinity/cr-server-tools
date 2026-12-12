@@ -1,5 +1,10 @@
 # CR Server Tools changelog
 
+## 1.2.2 — CyberPanel compatibility hotfix candidate
+- Recognize and retain only the exact observed five-rule CyberPanel sensitive-file denial heredoc; continue rejecting unknown, modified, incomplete or duplicate rewrite blocks.
+- Qualify all five denied paths at root and nested URLs through the actual HTTPS proxy before publish; the disposable upstream returns 418 for these paths, so its rejection cannot be mistaken for an OLS 403.
+- Add sanitized Oracle OLS 1.9.3 regression fixture and negative tests. Retain existing setup drafts, credentials, ACME/SSL, backup/recovery and release engine. No Oracle runtime acceptance claimed.
+
 ## 1.2.1 — 2026-12-12
 - Replace manual JSON-only Node service menu with resumable guided setup, installed runtime and unused CyberPanel website discovery, isolated accounts and read-only deploy key verification, pinned repo templates, hidden credentials and explicit pre-publish corrections.
 - Add guarded site-scoped OLS reverse proxy and per-VHost throttle setup, private backup/receipt, real non-root header/TLS/redirect/no-cache probe, rollback/key rotation and fail-closed publish gate for wizard-managed profiles.

@@ -29,7 +29,8 @@ import warnings
 from project import Stop, atomic, load
 from service_policy import (ID, SHA, DIGEST, VERSION, match, settings, unit_text,
                             runtime_package, archive_member, domain_name, environment_line,
-                            vhost_mapping, vhost_throttle, proxy_config)
+                            vhost_mapping, vhost_throttle, proxy_config,
+                            SENSITIVE_FILE_DENIAL_BLOCK, sensitive_probe_paths)
 
 P = pathlib.Path
 CONFIG = P("/etc/cr-web/services.d")
@@ -1115,7 +1116,7 @@ class SetupWizard:
                 os.chown(main, receipt["main_uid"], receipt["main_gid"])
             run([OLS / "bin/lshttpd", "-t"], capture=True)
             run([OLS / "bin/lswsctrl", "restart"], capture=True)
-            self.qualify_proxy(profile, header, key)
+            self.qualify_proxy(profile, header, key, SENSITIVE_FILE_DENIAL_BLOCK in candidate)
             if digest(path) != receipt["candidate"] or digest(main) != receipt["main_candidate"]:
                 raise Stop("Virtual host modified during qualification")
             private_proxy_copies(path, key)
@@ -1128,7 +1129,7 @@ class SetupWizard:
         print("[PASS] Site-scoped throttle configured (effective external limits still require verification).")
         print("[NOTE] External ingress and browser/application security acceptance remain required before boot enable.")
 
-    def qualify_proxy(self, profile, header, key):
+    def qualify_proxy(self, profile, header, key, sensitive_denials=False):
         domain = profile["domain"]
         port = profile["port"]
         nonce = secrets.token_hex(16)
@@ -1142,11 +1143,11 @@ class SetupWizard:
             proc.stdin.close()
             if not select.select([proc.stdout], [], [], 10)[0] or proc.stdout.readline().strip() != "READY":
                 raise Stop("Temporary proxy probe did not start")
-            def probe(scheme, headers):
+            def probe(scheme, headers, path=None):
                 number = 443 if scheme == "https" else 80
                 return run(["curl", "--noproxy", "*", "--http1.1", "--silent", "--show-error",
                             "--max-time", "8", "--max-filesize", "65536", "--include", "--resolve", domain + ":" + str(number) + ":127.0.0.1",
-                            *sum((["-H", h] for h in headers), []), scheme + "://" + domain + "/" + nonce],
+                            *sum((["-H", h] for h in headers), []), scheme + "://" + domain + (path if path is not None else "/" + nonce)],
                            capture=True)
             spoof = [header + ": invalid", header + ": other", "X-Forwarded-Proto: http"]
             first = None
@@ -1177,6 +1178,9 @@ class SetupWizard:
                     or not re.search(r"(?im)^location:\s*https://" + re.escape(domain + "/" + nonce) + r"\s*$", response)
                     or key in response):
                 raise Stop("Plain HTTP was not redirected before proxy")
+            if sensitive_denials:
+                qualify_sensitive_denials(probe, nonce, key)
+                print("[PASS] CyberPanel sensitive-file denials (root and nested HTTPS paths)")
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -1216,6 +1220,16 @@ class SetupWizard:
         print("Setup saved. Use the Application Services menu for status, health and enable.")
 
 
+def qualify_sensitive_denials(probe, nonce, key):
+    # Allow the preceding probes to leave the site-scoped rate-limit window.
+    time.sleep(1.1)
+    for path in sensitive_probe_paths(nonce):
+        response = probe("https", [], path)
+        if not re.match(r"HTTP/1\.1 403\b", response) or key in response:
+            raise Stop("Sensitive-file denial probe failed")
+        time.sleep(0.2)
+
+
 def probe_main(args):
     """Disposable non-root backend, no business data, used only during proxy qualification."""
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -1237,7 +1251,11 @@ def probe_main(args):
                     and self.headers.get_all("X-Forwarded-Proto") == ["https"]
                     and len(values) == 1 and hmac.compare_digest(values[0], key))
             body = (nonce + ":" + secrets.token_hex(8)).encode() if okay else b"rejected"
-            self.send_response(200 if okay else 403)
+            # A forwarded sensitive path must NEVER masquerade as a web-server 403.
+            if self.path in sensitive_probe_paths(nonce):
+                self.send_response(418)
+            else:
+                self.send_response(200 if okay else 403)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
