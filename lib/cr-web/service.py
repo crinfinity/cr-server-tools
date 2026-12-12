@@ -507,7 +507,8 @@ class Service:
             except BlockingIOError as exc:
                 raise Stop("Service operation already active") from exc
             self.state = load(trusted(self.state_path, private=True)) if self.state_path.exists() else {}
-            if action in ("publish", "start", "restart", "enable"):
+            if (action in ("publish", "start", "restart", "enable")
+                    or (action in ("prepare", "rollback") and has_php_gateway(self.site))):
                 wizard_gate(self)
             if action == "prepare":
                 self.prepare(value)
@@ -555,6 +556,9 @@ class Service:
 # Interactive setup is deliberately separate from the existing release engine.
 # Keep this in the existing module so the installed 1.2.0 updater can retrieve it.
 OLS = P("/usr/local/lsws")
+PHP_GATEWAY_HOME = P("/home")
+# Exact PHP ingress artifact exercised by the owner on Oracle in the R2 matrix.
+PHP_GATEWAY_R2_SHA256 = "36729279069c53902b411b8bea03a3e047c61008a30712b51b86e2fb4ecc1d18"
 BUILD_HOMES = P("/var/lib/cr-web-build")
 GITHUB_HOST = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
@@ -669,10 +673,103 @@ def private_proxy_copies(path, key):
             trusted(copy, private=True)
 
 
+def php_gateway_receipt(site):
+    return CONFIG / (".php-gateway-" + site + ".json")
+
+
+def has_php_gateway(site):
+    path = php_gateway_receipt(site)
+    return path.exists() or path.is_symlink()
+
+
+def php_gateway_file(path, mode, gid=None, is_directory=False):
+    if path.resolve() != path:
+        raise Stop("Symlinked PHP gateway path: " + path.name)
+    info = path.lstat()
+    if (info.st_uid != 0 or stat.S_IMODE(info.st_mode) != mode
+            or (gid is not None and info.st_gid != gid)
+            or not (stat.S_ISDIR(info.st_mode) if is_directory else stat.S_ISREG(info.st_mode))
+            or (not is_directory and info.st_nlink != 1)):
+        raise Stop("Unsafe PHP gateway ownership or mode: " + path.name)
+    return path
+
+
+def php_gateway_gate(service):
+    """Adopt only an existing, verified R2 lab; never install or change ingress."""
+    receipt = load(trusted(php_gateway_receipt(service.site), private=True))
+    domain = service.c["domain"]
+    port = service.c["port"]
+    home = PHP_GATEWAY_HOME / domain
+    gateway = home / "public_html/cr-bridge-gateway.php"
+    private = home / ".cr-bridge-php-gateway"
+    secret = private / "proxy-key"
+    backup = CONFIG / (".php-gateway-" + service.site + ".original")
+    path = admin_vhost(domain)
+    expected = {"schema": 1, "kind": "php-gateway-lab", "phase": "verified",
+                "contract": "normalized-header-v2", "checks": 81,
+                "domain": domain, "port": port, "vhost": str(path),
+                "gateway": str(gateway), "credential": str(secret),
+                "original_backup": str(backup), "gateway_sha256": PHP_GATEWAY_R2_SHA256}
+    if (not service.c["https_health"] or "proxy-key" not in service.c["credentials"]
+            or any(receipt.get(name) != value for name, value in expected.items())):
+        raise Stop("PHP gateway R2 receipt is not accepted")
+    observations = receipt.get("normalized_observations")
+    if (not isinstance(observations, list) or len(observations) != 22
+            or any(not isinstance(row, dict) or row.get("pass") is not True
+                   or row.get("outcome") not in ("normalized-valid", "upstream-rejected", "edge-rejected")
+                   or (row.get("status") != 200 if row.get("outcome") == "normalized-valid"
+                       else row.get("status") not in (400, 403)) for row in observations)
+            or len({row.get("case") for row in observations}) != 22):
+        raise Stop("Incomplete PHP gateway normalized-header evidence")
+    if (digest(path) != receipt.get("candidate")
+            or digest(main_config()) != receipt.get("main")
+            or digest(trusted(backup, private=True)) != receipt.get("original")):
+        raise Stop("PHP gateway configuration or baseline changed")
+    previous = load(trusted(CONFIG / (".proxy-" + service.site + ".json"), private=True))
+    if (previous.get("phase") != "restored" or previous.get("path") != str(path)
+            or previous.get("original") != receipt["original"]
+            or previous.get("main_original") != receipt["main"]):
+        raise Stop("Old OLS proxy recovery is not settled")
+    config = path.read_text()
+    users = set(re.findall(r"(?m)^\s*extUser\s+([A-Za-z0-9_-]+)\s*$", config))
+    groups = set(re.findall(r"(?m)^\s*extGroup\s+([A-Za-z0-9_-]+)\s*$", config))
+    if (config.count("# BEGIN CR-BRIDGE PHP GATEWAY") != 1
+            or users != {receipt.get("php_user")} or len(groups) != 1):
+        raise Stop("PHP gateway handler identity changed")
+    account = pwd.getpwnam(next(iter(users)))
+    group = grp.getgrnam(next(iter(groups)))
+    if (account.pw_uid < 1000 or group.gr_gid < 1000 or account.pw_gid != group.gr_gid
+            or group.gr_gid != receipt.get("php_gid")
+            or account.pw_name in (service.build.pw_name, service.service.pw_name)
+            or group.gr_gid in (service.build.pw_gid, service.service.pw_gid)
+            or any(u.pw_gid == group.gr_gid and u.pw_uid != account.pw_uid for u in pwd.getpwall())
+            or any(u != account.pw_name for u in group.gr_mem)):
+        raise Stop("PHP gateway credential group is not dedicated")
+    php_gateway_file(private, 0o750, group.gr_gid, is_directory=True)
+    php_gateway_file(secret, 0o640, group.gr_gid)
+    php_gateway_file(gateway, 0o644)
+    if digest(gateway) != PHP_GATEWAY_R2_SHA256:
+        raise Stop("PHP gateway source changed")
+    key = private_text(CONFIG / (service.site + ".credentials") / "proxy-key").strip()
+    if (not match(DIGEST, key) or digest(secret) != receipt.get("credential_digest")
+            or not hmac.compare_digest(secret.read_bytes(), (key + "\n").encode())):
+        raise Stop("PHP gateway credential changed")
+    for copy in sorted(path.parent.glob("vhost.conf*")):
+        ols_config(copy)
+        info = copy.lstat()
+        if info.st_nlink != 1 or info.st_size > 4_000_000:
+            raise Stop("Unexpected OLS configuration copy: " + copy.name)
+        if key.encode() in copy.read_bytes():
+            raise Stop("Current PHP gateway key in OLS configuration copy: " + copy.name)
+    print("[PASS] PHP gateway R2 receipt, configuration and credential isolation verified")
+
+
 def wizard_gate(service):
     """Only wizard-created services have the new setup gate; legacy CLI remains compatible."""
     draft_path = CONFIG / (".setup-" + service.site + ".json")
     if not draft_path.exists() and not draft_path.is_symlink():
+        if has_php_gateway(service.site):
+            raise Stop("PHP gateway requires its original wizard draft")
         return
     draft = load(trusted(draft_path, private=True))
     if draft.get("profile") != service.c:
@@ -694,6 +791,9 @@ def wizard_gate(service):
     for name in service.c["credentials"]:
         if not private_text(CONFIG / (service.site + ".credentials") / name).strip():
             raise Stop("Empty service credential")
+    if has_php_gateway(service.site):
+        php_gateway_gate(service)
+        return
     if service.c["https_health"]:
         receipt = load(trusted(CONFIG / (".proxy-" + service.site + ".json"), private=True))
         if receipt.get("phase") != "verified":
@@ -1063,6 +1163,8 @@ class SetupWizard:
         print("[PASS] Original virtual host restored; generated proxy key rotated")
 
     def proxy(self, profile):
+        if has_php_gateway(self.site):
+            raise Stop("PHP gateway receipt exists; do not apply OLS reverse proxy")
         if not profile["https_health"]:
             return
         if not self.editable(profile):
@@ -1229,6 +1331,11 @@ class SetupWizard:
             print("Resuming setup:", self.site)
         else:
             self.new()
+        if has_php_gateway(self.site):
+            self.s.initialize()
+            wizard_gate(self.s)
+            print("[PASS] Existing PHP gateway retained. Use service prepare/publish; no setup changes made.")
+            return
         self.git_key()
         profile = self.profile()
         self.s.c = profile

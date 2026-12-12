@@ -340,6 +340,106 @@ class Wizard(unittest.TestCase):
                 with self.assertRaises(Stop):
                     m.wizard_gate(self.w.s)
 
+    def php_gateway_fixture(self):
+        path, main, _ = self.ready_fixture()
+        home = self.root / "homes"
+        site = home / DOMAIN
+        doc = site / "public_html"
+        doc.mkdir(parents=True)
+        private = site / ".cr-bridge-php-gateway"
+        private.mkdir(mode=0o750)
+        group = SimpleNamespace(gr_gid=10501, gr_mem=[])
+        account = SimpleNamespace(pw_name="fixture-php", pw_uid=10501, pw_gid=10501)
+        os.chown(private, 0, group.gr_gid)
+        private.chmod(0o750)
+        secret = private / "proxy-key"
+        atomic(secret, KEY + "\n", 0o640)
+        os.chown(secret, 0, group.gr_gid)
+        gateway = doc / "cr-bridge-gateway.php"
+        atomic(gateway, "<?php // isolated fixture\n", 0o644)
+        backup = self.config / ".php-gateway-fixture.original"
+        atomic(backup, CYBERPANEL_VHOST)
+        atomic(path, CYBERPANEL_VHOST + "\nextUser fixture-php\nextGroup fixture-php\n# BEGIN CR-BRIDGE PHP GATEWAY\n")
+        atomic(main, MAIN)
+        atomic(self.w.proxy_receipt, json.dumps({"phase": "restored", "path": str(path),
+                    "original": m.digest(backup), "main_original": m.digest(main)}))
+        receipt = {"schema": 1, "kind": "php-gateway-lab", "phase": "verified",
+                   "contract": "normalized-header-v2", "checks": 81, "domain": DOMAIN,
+                   "port": 3792, "vhost": str(path), "gateway": str(gateway),
+                   "credential": str(secret), "original_backup": str(backup),
+                   "gateway_sha256": m.digest(gateway), "candidate": m.digest(path),
+                   "main": m.digest(main), "original": m.digest(backup),
+                   "credential_digest": m.digest(secret), "php_user": account.pw_name,
+                   "php_gid": group.gr_gid, "normalized_observations": [
+                       {"case": str(i), "pass": True, "outcome": "edge-rejected", "status": 403}
+                       for i in range(22)]}
+        receipt_path = m.php_gateway_receipt(self.w.site)
+        atomic(receipt_path, json.dumps(receipt))
+        for name, value in (("PHP_GATEWAY_HOME", home), ("PHP_GATEWAY_R2_SHA256", m.digest(gateway))):
+            p = patch.object(m, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for p in (patch.object(m, "admin_vhost", return_value=path),
+                  patch.object(m, "main_config", return_value=main),
+                  patch.object(m.pwd, "getpwnam", return_value=account),
+                  patch.object(m.pwd, "getpwall", return_value=[account]),
+                  patch.object(m.grp, "getgrnam", return_value=group),
+                  patch.object(m.os, "getgrouplist", side_effect=lambda _, gid: [gid])):
+            p.start()
+            self.addCleanup(p.stop)
+        return receipt_path, receipt, path, main, gateway, secret, private
+
+    def test_php_gateway_adopts_verified_r2_without_ols_throttle(self):
+        self.php_gateway_fixture()
+        m.wizard_gate(self.w.s)
+
+    def test_php_gateway_rejects_unverified_or_incomplete_receipt(self):
+        receipt_path, receipt, *_ = self.php_gateway_fixture()
+        for changed in ({"phase": "restored"}, {"checks": 80}, {"contract": "other"},
+                        {"normalized_observations": []}, {"gateway_sha256": "0" * 64},
+                        {"credential": "/unexpected"}, {"port": 3793}):
+            with self.subTest(changed=changed):
+                atomic(receipt_path, json.dumps({**receipt, **changed}))
+                with self.assertRaises(Stop):
+                    m.wizard_gate(self.w.s)
+
+    def test_php_gateway_rejects_changed_files_and_permission(self):
+        _, _, path, main, gateway, secret, private = self.php_gateway_fixture()
+        for target in (path, main, gateway, secret):
+            original = target.read_bytes()
+            with self.subTest(target=target.name):
+                target.write_bytes(original + b"\nmodified")
+                with self.assertRaises(Stop):
+                    m.wizard_gate(self.w.s)
+                target.write_bytes(original)
+        for target, mode in ((private, 0o755), (secret, 0o644), (gateway, 0o666)):
+            original = target.stat().st_mode & 0o777
+            target.chmod(mode)
+            with self.assertRaises(Stop):
+                m.wizard_gate(self.w.s)
+            target.chmod(original)
+        m.wizard_gate(self.w.s)
+
+    def test_php_gateway_rejects_current_key_in_ols_history(self):
+        _, _, path, *_ = self.php_gateway_fixture()
+        atomic(path.with_name("vhost.conf0,v"), KEY)
+        with self.assertRaises(Stop):
+            m.wizard_gate(self.w.s)
+
+    def test_php_gateway_rejects_ambiguous_group_and_missing_draft(self):
+        self.php_gateway_fixture()
+        with patch.object(m.grp, "getgrnam", return_value=SimpleNamespace(
+                gr_gid=10501, gr_mem=["other-user"])), self.assertRaises(Stop):
+            m.wizard_gate(self.w.s)
+        self.w.path.unlink()
+        with self.assertRaises(Stop):
+            m.wizard_gate(self.w.s)
+
+    def test_php_gateway_receipt_blocks_old_proxy_wizard(self):
+        self.php_gateway_fixture()
+        with self.assertRaises(Stop):
+            self.w.proxy(self.w.s.c)
+
     def test_proxy_rollback_restores_both_files_and_rotates_key(self):
         path, main, receipt = self.ready_fixture()
         receipt.update(phase="switching", original=hashlib.sha256(VHOST.encode()).hexdigest(),

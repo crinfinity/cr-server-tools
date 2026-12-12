@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Release candidate: **1.2.3** (CyberPanel/OLS validation compatibility; qualification and release approval required). Stable v1.2.1 and then candidate v1.2.2 were installed on Oracle per owner evidence; first real Node application deployment remains pending.
+Release candidate: **1.2.4** (adoption of the verified PHP Gateway R2; qualification and release approval required). Candidate v1.2.3 is installed on Oracle. The owner reported 81/81 PHP gateway runtime checks, and the gateway is retained. First real Node application deployment remains pending.
 
 The primary command is:
 

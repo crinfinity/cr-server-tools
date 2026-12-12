@@ -1,5 +1,10 @@
 # CR Server Tools changelog
 
+## 1.2.4 — Verified PHP gateway adoption candidate
+- Adopt the existing, operator-qualified R2 PHP gateway only: validate its private receipt, exact gateway source hash, original/current VHost and main configuration digests, restored prior OLS receipt, credential equality, dedicated PHP account/group, permissions and absence of the current key in OLS configuration copies.
+- Require the gate for prepare, publish, rollback, start, restart and enable for the PHP gateway; stop the old proxy wizard from changing the retained gateway or credentials. Preserve existing OLS and WordPress paths.
+- The owner reported 81/81 real HTTP/security checks on Oracle, credential isolation and legacy site health 4/4. Normalized authentication permits an authenticated value retained by LSAPI; raw duplicate cardinality is not guaranteed. This is a narrow adoption adapter, not a general-purpose PHP gateway installer. Actual application build/publish, external browser and provider acceptance remain pending.
+
 ## 1.2.3 — OpenLiteSpeed runtime validation hotfix candidate
 - Handle only the four observed legacy OLS warnings from the working Oracle baseline, including warning-only exit 1. Check diagnostic content even at exit 0; reject all unknown output and newly introduced warnings.
 - Validate the baseline before modifying configuration; preserve the warning baseline in the receipt, support recovery of a v1.2.2 interrupted receipt, and keep strict reload and real proxy probes. Store private redacted validation diagnostics and report original/recovery failure separately.
