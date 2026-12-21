@@ -9,5 +9,6 @@ python3 -B tests/test-service-policy.py
 python3 -B tests/test-service.py
 python3 -B tests/test-service-wizard.py
 bash tests/test-menu.sh
+bash tests/test-service-menu.sh
 bash tests/test-install-workflow.sh
 echo "CR SERVER TOOLS QUALIFICATION PASS"

@@ -1,5 +1,9 @@
 # CR Server Tools changelog
 
+## 1.2.6 - Node service menu status hotfix
+- Forward the selected service ID to the existing read-only status command when opening the Node service menu. Fix the misleading Invalid service ID banner observed on Oracle while Health check passed.
+- Add an offline regression invoking the actual menu with a stubbed service runner. No changes to release, health, credentials, configuration, runtime, or service operations. Oracle update and visual acceptance remain operator-controlled.
+
 ## 1.2.5 — Bridge PHP Gateway R3 compatibility candidate
 - Keep the original verified R2 receipt and all ownership/configuration/credential checks. Accept only exact R3 source with its own private runtime receipt bound to the original receipt; R3 re-runs all 81 legacy cases plus 59 Passkey ingress cases (140 total), including normalized headers and HTTP/2. The runtime matrix is not claimed PASS by offline fixtures.
 - Add one narrowly scoped stopped-service gateway transition and exact R2 restoration, reusing immutable prepared Bridge release artifacts. No new VHost, credentials, service unit or release engine. Passkeys flag requires verified R3 and compatible immutable code; existing rollback remains available with flag off. No production change in this candidate.

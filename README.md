@@ -2,7 +2,7 @@
 
 Reusable server-side deployment and website management tools for CR Infinity infrastructure.
 
-Release candidate: **1.2.5** (R2/R3 PHP Gateway compatibility for the CR Notification Bridge Passkeys release; offline qualification and deployment approval required). The retained R2 81/81 Oracle evidence is historical; actual R3 runtime, exact installed release and Passkey device acceptance remain pending. See [Node setup and deployment contract](docs-workflow-1.2.1.md#125--bridge-r3-final-integration).
+Release candidate: **1.2.6** (R2/R3 PHP Gateway compatibility for the CR Notification Bridge Passkeys release; offline qualification and deployment approval required). The retained R2 81/81 Oracle evidence is historical; actual R3 runtime, exact installed release and Passkey device acceptance remain pending. See [Node setup and deployment contract](docs-workflow-1.2.1.md#125--bridge-r3-final-integration).
 
 The primary command is:
 

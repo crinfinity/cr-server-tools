@@ -208,7 +208,7 @@ cr_web_service_menu() {
     local id="$1" action commit confirm
     while true; do
         cr_web_clear; cr_ui_header 'NODE SERVICE' "$id"
-        cr_web_service_run status
+        cr_web_service_run status "$id"
         cr_ui_panel_open SETUP
         cr_ui_item c 'Setup / resume / access credential'
         cr_ui_panel_open RELEASES
