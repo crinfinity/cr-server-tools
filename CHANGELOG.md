@@ -2,7 +2,7 @@
 
 ## 1.2.8 - Retain existing OLS system VirtualHost names
 - Apply new website-domain restrictions only to newly added VirtualHosts. Preserve existing system/template VirtualHost names and counts from the authenticated original snapshot; the byte-preserving residue check remains mandatory. Reject additions that duplicate or remove old hosts.
-- Preserve original line contents and order while accepting CRLF/LF and terminal newline differences caused by appending a new host. Add regressions for terminal newline and an existing non-domain system host. Oracle diagnostic located the 1.2.7 false rejection in baseline host enumeration. No change to receipt, vhost path ownership requirements or gateway behavior.
+- Preserve original line contents and order while accepting CRLF/LF and terminal newline differences caused by appending a new host. Recognize multi-word existing listener names such as SSL IPv6, and add regressions for terminal newline, all three observed listeners, and an existing non-domain system host. Oracle diagnostic located the 1.2.7 false rejection in baseline host enumeration. No change to receipt, vhost path ownership requirements or gateway behavior.
 
 ## 1.2.7 - Additive CyberPanel website registration gate
 - Preserve the original R2 receipt and both original/candidate VHost checks. When the shared OLS main config changes, authenticate the exact saved main snapshot and accept only standard new CyberPanel VirtualHost blocks and their own direct listener maps; removing additions must recover every original line. Reject existing-line drift, duplicate or redirected mappings, wildcard/unknown directives and missing or untrusted snapshots.

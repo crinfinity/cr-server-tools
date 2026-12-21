@@ -232,7 +232,7 @@ def added_cyberpanel_vhosts(original, current, protected_domain):
 
     remove = []
     mapped = set()
-    old_listeners = {name for name, _, _, _ in old_blocks if re.fullmatch(r"listener[ \t]+\S+", name, re.I)}
+    old_listeners = {name for name, _, _, _ in old_blocks if re.fullmatch(r"listener[ \t]+[A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*", name, re.I)}
     for name, begin, end, body in new_blocks:
         m = re.fullmatch(r"virtualhost[ \t]+(\S+)", name, re.I)
         if m and m.group(1).lower() in additions:

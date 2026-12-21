@@ -26,7 +26,7 @@ listener SSL {
   address *:443
   map bot.crinfinity.com bot.crinfinity.com
 }
-listener IPv6 {
+listener SSL IPv6 {
   address [::]:443
   map bot.crinfinity.com bot.crinfinity.com
 }
