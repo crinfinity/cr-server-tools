@@ -288,11 +288,12 @@ def added_cyberpanel_vhosts(original, current, protected_domain):
         residue = residue[:start] + residue[end:]
         last = start
 
-    # Exact original line sequence; only additional blank separator lines
-    # may remain after removing the narrow additions.
-    lines = original.splitlines(keepends=True)
+    # Exact original line content and order, ignoring CRLF versus LF and
+    # terminal newline only. CyberPanel may append a newline to the last
+    # existing line when inserting a new host at EOF.
+    lines = original.splitlines()
     i = 0
-    for line in residue.splitlines(keepends=True):
+    for line in residue.splitlines():
         if i < len(lines) and line == lines[i]:
             i += 1
         elif line.strip():

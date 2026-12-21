@@ -56,6 +56,10 @@ class MainConfigTests(unittest.TestCase):
         self.assertEqual(added_cyberpanel_vhosts(OLD, OLD, PROTECTED), [])
         self.assertEqual(added_cyberpanel_vhosts(OLD, GOOD, PROTECTED), [DOMAIN])
 
+    def test_cyberpanel_appends_terminal_newline(self):
+        self.assertEqual(added_cyberpanel_vhosts(OLD.rstrip("\n"), GOOD, PROTECTED), [DOMAIN])
+        self.assertEqual(added_cyberpanel_vhosts(OLD.replace("\n", "\r\n"), GOOD, PROTECTED), [DOMAIN])
+
     def test_preserve_preexisting_system_vhost(self):
         system = "virtualHost Example {\n  vhRoot /example\n  configFile conf/vhosts/Example/vhconf.conf\n}\n"
         self.assertEqual(added_cyberpanel_vhosts(system + OLD, system + GOOD, PROTECTED), [DOMAIN])
