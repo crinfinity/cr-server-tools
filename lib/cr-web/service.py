@@ -31,7 +31,7 @@ import warnings
 from project import Stop, atomic, load
 from service_policy import (ID, SHA, DIGEST, VERSION, match, settings, unit_text,
                             runtime_package, archive_member, domain_name, environment_line,
-                            vhost_mapping, vhost_throttle, proxy_config,
+                            vhost_mapping, vhost_throttle, proxy_config, added_cyberpanel_vhosts,
                             SENSITIVE_FILE_DENIAL_BLOCK, sensitive_probe_paths,
                             ols_validation_warnings)
 
@@ -745,9 +745,21 @@ def php_gateway_baseline(service):
         raise Stop("PHP gateway R2 receipt is not accepted")
     normalized_gateway_evidence(receipt.get("normalized_observations"))
     if (digest(path) != receipt.get("candidate")
-            or digest(main_config()) != receipt.get("main")
             or digest(trusted(backup, private=True)) != receipt.get("original")):
         raise Stop("PHP gateway configuration or baseline changed")
+    main = main_config()
+    if digest(main) != receipt.get("main"):
+        bridge_scope(service)
+        original_main = trusted(CONFIG / (".proxy-" + service.site + ".main-original"), private=True)
+        original_bytes = original_main.read_bytes()
+        if hashlib.sha256(original_bytes).hexdigest() != receipt.get("main"):
+            raise Stop("PHP gateway original main baseline changed")
+        additions = added_cyberpanel_vhosts(original_bytes.decode(), main.read_bytes().decode(), domain)
+        if not additions:
+            raise Stop("Unrecognized OLS main configuration change")
+        for added_domain in additions:
+            admin_vhost(added_domain)
+        print("[PASS] OLS main differs only by standard additive CyberPanel websites")
     previous = load(trusted(CONFIG / (".proxy-" + service.site + ".json"), private=True))
     if (previous.get("phase") != "restored" or previous.get("path") != str(path)
             or previous.get("original") != receipt["original"]

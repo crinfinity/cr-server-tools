@@ -192,6 +192,114 @@ def top_blocks(value):
     return result
 
 
+def added_cyberpanel_vhosts(original, current, protected_domain):
+    """Allow only isolated, standard, additive CyberPanel website registrations.
+
+    The caller must authenticate the original bytes against the R2 receipt.
+    Never replace that receipt. Removing the verified additions must recover
+    every original nonblank line, in order and byte-for-byte.
+    """
+    if original == current:
+        return []
+    if not domain_name(protected_domain):
+        raise Stop("Invalid protected website domain")
+    error = "Unrecognized OLS main configuration change"
+    old_blocks = top_blocks(original)
+    new_blocks = top_blocks(current)
+    def domains(blocks):
+        names = []
+        for name, _, _, _ in blocks:
+            m = re.fullmatch(r"virtualhost[ \t]+(\S+)", name, re.I)
+            if m:
+                domain = m.group(1).lower()
+                if not domain_name(domain) or domain in names:
+                    raise Stop(error)
+                names.append(domain)
+        return set(names)
+    before, after = domains(old_blocks), domains(new_blocks)
+    additions = after - before
+    if not additions or not before <= after or protected_domain in additions:
+        raise Stop(error)
+    old_maps = set()
+    for line in original.splitlines():
+        m = re.fullmatch(r"[ \t]*map[ \t]+(.+)", line, re.I)
+        if m:
+            old_maps.update(re.split(r"[, \t]+", m.group(1).strip().lower()))
+    if additions & old_maps:
+        raise Stop(error)
+
+    remove = []
+    mapped = set()
+    old_listeners = {name for name, _, _, _ in old_blocks if re.fullmatch(r"listener[ \t]+\S+", name, re.I)}
+    for name, begin, end, body in new_blocks:
+        m = re.fullmatch(r"virtualhost[ \t]+(\S+)", name, re.I)
+        if m and m.group(1).lower() in additions:
+            domain = m.group(1).lower()
+            if m.group(1) != domain:
+                raise Stop(error)
+            expected = {
+                "vhroot": "/home/$VH_NAME",
+                "configfile": "$SERVER_ROOT/conf/vhosts/$VH_NAME/vhost.conf",
+                "allowsymbollink": "1", "enablescript": "1", "restrained": "1",
+            }
+            actual = {}
+            for line in body.splitlines():
+                if not line.strip():
+                    continue
+                field = re.fullmatch(r"[ \t]*([A-Za-z]+)[ \t]+(\S+)[ \t]*", line)
+                if not field or field.group(1).lower() in actual:
+                    raise Stop(error)
+                actual[field.group(1).lower()] = field.group(2)
+            if actual != expected:
+                raise Stop(error)
+            vhost_mapping(current, domain)
+            remove.append((begin, end))
+            continue
+        if name not in old_listeners:
+            continue
+        # A map in a nested block, heredoc or an unrecognized listener is not
+        # an allowed addition. Existing original content remains unmodified.
+        if "<<<" in body:
+            continue
+        nested = top_blocks(body)
+        offset = 0
+        seen = set()
+        start = current.find("\n", begin) + 1
+        for line in body.splitlines(keepends=True):
+            m = re.fullmatch(r"[ \t]*map[ \t]+(\S+)[ \t]+(\S+)[ \t]*(?:\r?\n)?", line, re.I)
+            if m and m.group(1).lower() in additions:
+                domain = m.group(1).lower()
+                if (m.group(1) != domain or m.group(2) != domain or domain in seen
+                        or any(a <= offset < b for _, a, b, _ in nested)):
+                    raise Stop(error)
+                seen.add(domain)
+                mapped.add(domain)
+                remove.append((start + offset, start + offset + len(line)))
+            offset += len(line)
+    if mapped != additions:
+        raise Stop(error)
+    residue = current
+    last = len(current)
+    for start, end in sorted(remove, reverse=True):
+        if not 0 <= start < end <= last:
+            raise Stop(error)
+        residue = residue[:start] + residue[end:]
+        last = start
+
+    # Exact original line sequence; only additional blank separator lines
+    # may remain after removing the narrow additions.
+    lines = original.splitlines(keepends=True)
+    i = 0
+    for line in residue.splitlines(keepends=True):
+        if i < len(lines) and line == lines[i]:
+            i += 1
+        elif line.strip():
+            raise Stop(error)
+    if i != len(lines):
+        raise Stop(error)
+    return sorted(additions)
+
+
 SENSITIVE_FILE_DENIALS = (
     "# BEGIN CyberPanel sensitive-file denials",
     r"RewriteRule (^|/)\.env - [F,L]",

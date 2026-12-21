@@ -1,5 +1,10 @@
 # CR Server Tools changelog
 
+## 1.2.7 - Additive CyberPanel website registration gate
+- Preserve the original R2 receipt and both original/candidate VHost checks. When the shared OLS main config changes, authenticate the exact saved main snapshot and accept only standard new CyberPanel VirtualHost blocks and their own direct listener maps; removing additions must recover every original line. Reject existing-line drift, duplicate or redirected mappings, wildcard/unknown directives and missing or untrusted snapshots.
+- Validate each newly registered site path with the existing trusted OLS config helper. No receipt rewriting, service restart, gateway source change, global configuration edit, or bypass. Owner observed exactly this drift when adding PawTraite.
+- Pure Windows policy fixtures cover the observed three maps and standard block, unchanged baseline, and negative mutations; full Linux qualification and real Oracle Prepare remain separate.
+
 ## 1.2.6 - Node service menu status hotfix
 - Forward the selected service ID to the existing read-only status command when opening the Node service menu. Fix the misleading Invalid service ID banner observed on Oracle while Health check passed.
 - Add an offline regression invoking the actual menu with a stubbed service runner. No changes to release, health, credentials, configuration, runtime, or service operations. Oracle update and visual acceptance remain operator-controlled.
