@@ -207,18 +207,20 @@ def added_cyberpanel_vhosts(original, current, protected_domain):
     old_blocks = top_blocks(original)
     new_blocks = top_blocks(current)
     def domains(blocks):
-        names = []
+        names = {}
         for name, _, _, _ in blocks:
             m = re.fullmatch(r"virtualhost[ \t]+(\S+)", name, re.I)
             if m:
                 domain = m.group(1).lower()
-                if not domain_name(domain) or domain in names:
-                    raise Stop(error)
-                names.append(domain)
-        return set(names)
+                names[domain] = names.get(domain, 0) + 1
+        return names
     before, after = domains(old_blocks), domains(new_blocks)
-    additions = after - before
-    if not additions or not before <= after or protected_domain in additions:
+    additions = set(after) - set(before)
+    # Existing OLS system/template hosts (e.g. Example) are not website
+    # registrations. Their counts and exact content must remain unchanged.
+    if (not additions or any(after.get(name) != count for name, count in before.items())
+            or protected_domain in additions
+            or any(not domain_name(name) or after[name] != 1 for name in additions)):
         raise Stop(error)
     old_maps = set()
     for line in original.splitlines():

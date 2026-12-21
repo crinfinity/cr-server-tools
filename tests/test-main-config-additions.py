@@ -56,6 +56,14 @@ class MainConfigTests(unittest.TestCase):
         self.assertEqual(added_cyberpanel_vhosts(OLD, OLD, PROTECTED), [])
         self.assertEqual(added_cyberpanel_vhosts(OLD, GOOD, PROTECTED), [DOMAIN])
 
+    def test_preserve_preexisting_system_vhost(self):
+        system = "virtualHost Example {\n  vhRoot /example\n  configFile conf/vhosts/Example/vhconf.conf\n}\n"
+        self.assertEqual(added_cyberpanel_vhosts(system + OLD, system + GOOD, PROTECTED), [DOMAIN])
+        with self.assertRaises(Stop):
+            added_cyberpanel_vhosts(system + OLD, system + GOOD + system, PROTECTED)
+        with self.assertRaises(Stop):
+            added_cyberpanel_vhosts(system + OLD, GOOD, PROTECTED)
+
     def test_reject_existing_drift_and_unsafe_additions(self):
         malformed = [
             GOOD.replace("address *:80", "address *:81"),

@@ -1,5 +1,9 @@
 # CR Server Tools changelog
 
+## 1.2.8 - Retain existing OLS system VirtualHost names
+- Apply new website-domain restrictions only to newly added VirtualHosts. Preserve existing system/template VirtualHost names and counts from the authenticated original snapshot; the byte-preserving residue check remains mandatory. Reject additions that duplicate or remove old hosts.
+- Add regression for an existing non-domain system host. Oracle diagnostic located the 1.2.7 false rejection in baseline host enumeration. No change to receipt, vhost path ownership requirements or gateway behavior.
+
 ## 1.2.7 - Additive CyberPanel website registration gate
 - Preserve the original R2 receipt and both original/candidate VHost checks. When the shared OLS main config changes, authenticate the exact saved main snapshot and accept only standard new CyberPanel VirtualHost blocks and their own direct listener maps; removing additions must recover every original line. Reject existing-line drift, duplicate or redirected mappings, wildcard/unknown directives and missing or untrusted snapshots.
 - Validate each newly registered site path with the existing trusted OLS config helper. No receipt rewriting, service restart, gateway source change, global configuration edit, or bypass. Owner observed exactly this drift when adding PawTraite.
